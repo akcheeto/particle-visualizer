@@ -1,0 +1,77 @@
+import { analyzeSpectrum, SPECTRUM_STRIDE as STRIDE } from '../src/spectrum';
+import { findBuilds, riserEar, type Build, type Sound } from './riser';
+import { HOP, listener, RATE, WAVE_PER_FRAME, WAVE_STEP } from './listen';
+
+// Measures a whole song before it plays, so the lane can show what is coming.
+export type Job = { l: Float32Array; r: Float32Array; stem: string | null };
+/** Find the build-ups in a whole song. `first` is null when the beat grid isn't known. */
+export type RiserJob = { l: Float32Array; r: Float32Array; bar: number; first: number | null };
+export type Measured = { spectrum: Uint8Array; tune?: Uint8Array; rest?: Uint8Array; claps?: Float32Array; drumWave?: Int16Array };
+
+/** The kick's own waveform, taken the way the editor takes it. */
+function waveOf(l: Float32Array, r: Float32Array) {
+  const out = new Int16Array(Math.ceil(l.length / WAVE_STEP)), cut = 1 - Math.exp(-2 * Math.PI * 190 / RATE);
+  let low = 0, sub = 0;
+  for (let b = 0, i = 0; b < out.length; b++) {
+    let sum = 0;
+    for (const end = Math.min(l.length, i + WAVE_STEP); i < end; i++) {
+      low += cut * ((l[i] + r[i]) / 2 - low); sub += cut * (low - sub);
+      sum += sub;
+    }
+    out[b] = Math.round(Math.max(-1, Math.min(1, sum / WAVE_STEP)) * 32767);
+  }
+  return out;
+}
+
+/** A finished mix has no stems. Listen to it the way the app listens to live sound. */
+function wholeMix(l: Float32Array, r: Float32Array): Measured {
+  const ear = listener(), frames = Math.floor(l.length / HOP), block = new Float32Array(HOP * 2);
+  const at = (f: number) => {
+    for (let i = 0; i < HOP; i++) { block[2 * i] = l[f * HOP + i]; block[2 * i + 1] = r[f * HOP + i]; }
+    return ear.push(block, 0);
+  };
+  // Start with the loudest ten seconds, so the level is right from the first beat.
+  const second = RATE / HOP, power = new Float32Array(Math.ceil(frames / second));
+  for (let i = 0; i < frames * HOP; i += 7) power[Math.floor(i / RATE)] += l[i] ** 2 + r[i] ** 2;
+  let top = 0, most = -1;
+  for (let s = 0; s + 10 <= power.length; s++) {
+    let sum = 0;
+    for (let k = 0; k < 10; k++) sum += power[s + k];
+    if (sum > most) { most = sum; top = s; }
+  }
+  for (let f = top * second, end = Math.min(frames, f + 10 * second); f < end; f++) at(f);
+
+  const spectrum = new Uint8Array(frames * STRIDE), tune = new Uint8Array(frames * STRIDE), rest = new Uint8Array(frames * STRIDE);
+  const claps = new Float32Array(frames), drumWave = new Int16Array(frames * WAVE_PER_FRAME);
+  let since = 1000;
+  for (let f = 0; f < frames; f++) {
+    const m = at(f), o = f * STRIDE;
+    spectrum[o] = m.low; spectrum[o + 3] = m.kick; spectrum[o + 4] = m.sub;
+    for (let k = Math.max(0, f - m.hit + 1); k < f; k++) spectrum[k * STRIDE + 3] = m.kick;
+    rest[o + 1] = m.mid; rest[o + 2] = m.high;
+    since = m.pitch ? 0 : since + 1;
+    tune[o + 1] = m.voice * Math.max(0, 1 - since / 40); tune[o + 5] = m.pitch;
+    claps[f] = m.clap;
+    for (let k = 0; k < WAVE_PER_FRAME; k++) drumWave[f * WAVE_PER_FRAME + k] = Math.max(-1, Math.min(1, m.wave[k])) * 32767;
+    if (f % 2500 === 0) self.postMessage(f / frames);
+  }
+  return { spectrum, tune, rest, claps, drumWave };
+}
+
+function builds({ l, r, bar, first }: RiserJob): Build[] {
+  const ear = riserEar(), sounds: Sound[] = [], block = new Float32Array(2 * RATE);
+  for (let at = 0; at < l.length; at += RATE) {
+    const n = Math.min(RATE, l.length - at);
+    for (let i = 0; i < n; i++) { block[2 * i] = l[at + i]; block[2 * i + 1] = r[at + i]; }
+    ear(block, 0, n, s => sounds.push(s));
+  }
+  return findBuilds(sounds, bar, first ?? 0, first !== null);
+}
+
+self.onmessage = ({ data }: MessageEvent<Job | RiserJob>) => {
+  if ('bar' in data) { self.postMessage(builds(data)); return; }
+  const { l, r, stem } = data;
+  const done: Measured = stem === null ? wholeMix(l, r)
+    : { spectrum: analyzeSpectrum(l, r, RATE, stem === 'drums', stem === 'vocals'), ...(stem === 'drums' ? { drumWave: waveOf(l, r) } : {}) };
+  self.postMessage(done, { transfer: Object.values(done).map(a => a.buffer as ArrayBuffer) });
+};
