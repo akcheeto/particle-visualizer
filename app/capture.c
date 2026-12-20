@@ -15,6 +15,7 @@
 //   GET /file?path=P     one music file anywhere, such as on a DJ USB stick
 //   GET /open-crate      show the folder
 //   GET, POST /settings  the page's settings, kept in Settings.json next to this program
+//   GET /kick-model      KickModel.bin next to this program, if it is there (for Neural kicks)
 //   GET /versions        JSON: the builds saved in the Versions folder, for A/B tests
 //   GET /v/ID            one of those builds' pages
 //   GET /alive           held open by the page; the program exits after it closes
@@ -889,6 +890,14 @@ static void versions(SOCKET s) {
   else reply(s, "200 OK", "application/json", "[]", 2);
   free(text);
 }
+// An optional kick model for live sound. It is not part of the program.
+static void kick_model(SOCKET s) {
+  wchar_t path[MAX_PATH]; int n = 0;
+  char *bytes = settings_path(path, L"KickModel.bin") ? read_whole(path, &n) : NULL;
+  if (bytes) reply(s, "200 OK", "application/octet-stream", bytes, n);
+  else reply(s, "404 Not Found", "text/plain", "None", 4);
+  free(bytes);
+}
 static void version(SOCKET s, const char *id) {
   wchar_t name[96], path[MAX_PATH]; int n = 0, len = (int)strlen(id);
   if (!len || len > 64) { reply(s, "404 Not Found", "text/plain", "Not found", 9); return; }
@@ -1034,6 +1043,7 @@ static unsigned __stdcall serve(void *arg) {
   if (!strcmp(path, "/")) page(s);
   else if (!strcmp(path, "/settings")) load_settings(s);
   else if (!strcmp(path, "/versions")) versions(s);
+  else if (!strcmp(path, "/kick-model")) kick_model(s);
   else if (!strncmp(path, "/v/", 3)) version(s, path + 3);
   else if (!strcmp(path, "/sources")) sources(s);
   else if (!strncmp(path, "/audio?pid=", 11)) record(s, strtoul(path + 11, NULL, 10), -1);

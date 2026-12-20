@@ -1,12 +1,22 @@
 import { F, HOP, listener, PACK } from './listen';
+import { readKickModel } from './neural-kick';
 import { riserEar, riserTracker } from './riser';
 
+const ear = listener();
+
 // Reads the sound as it arrives and hands the page measurements, never audio.
-self.onmessage = async ({ data: url }: MessageEvent<string>) => {
+// The page sends the address to listen to, and the bytes of a kick model (or
+// null for none) whenever Neural kicks is switched.
+self.onmessage = async ({ data }: MessageEvent<string | { model: ArrayBuffer | null }>) => {
+  if (typeof data !== 'string') {
+    try { ear.useModel(data.model ? readKickModel(data.model) : null); } catch (err) { ear.useModel(null); console.warn(err); }
+    return;
+  }
+  const url = data;
   try {
     const response = await fetch(url);
     if (!response.ok) throw Error(await response.text());
-    const ear = listener(), build = riserEar(), track = riserTracker();
+    const build = riserEar(), track = riserTracker();
     let riser = 0;
     const reader = response.body!.getReader();
     const block = HOP * 8;   // bytes in one frame of stereo floats

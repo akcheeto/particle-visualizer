@@ -15,7 +15,7 @@ button:hover { background: #30313c; }
 button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #90a4fc; outline-offset: 2px; }
 footer { position: fixed; inset: auto 0 0; display: flex; align-items: center; gap: 10px; padding: 14px 18px; transition: opacity .25s; }
 footer p { flex: 1; margin: 0 8px; color: var(--dim); font-size: 13px; }
-#riser[aria-pressed=true] { background: #ff1c30; color: #fff; }
+#riser[aria-pressed=true], #neural[aria-pressed=true] { background: #ff1c30; color: #fff; }
 input:disabled { cursor: default; opacity: .75; }
 #look, #sources, #crate, #library { transition: opacity .25s; }
 :is(#look, #sources, #crate, #library).closing { opacity: 0; pointer-events: none; transition-duration: .15s; }

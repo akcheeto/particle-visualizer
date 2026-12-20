@@ -32,7 +32,7 @@ const knobs = { ...DEFAULTS };
 // Settings are kept by the program, in a file next to it, within a quarter of
 // a second of any change. The browser keeps a copy in case that folder can't be
 // written to. The newer of the two counts.
-interface Kept { at: number; settings: Partial<typeof DEFAULTS>; riser: boolean; source: unknown }
+interface Kept { at: number; settings: Partial<typeof DEFAULTS>; riser: boolean; neural?: boolean; source: unknown }
 const read = (text: string | null) => { try { return JSON.parse(text ?? 'null'); } catch { return null; } };
 let first = false;   // nothing has been filed yet
 const kept: Kept = await (async () => {
@@ -68,6 +68,7 @@ panel.innerHTML = `
   ${slider('vertical', 'Vertical movement', 400)}${slider('horizontal', 'Horizontal movement', 400)}
   ${slider('explode', 'Kick explosion', 400)}
   <button id="riser" aria-pressed="false">Follow risers</button>
+  <button id="neural" aria-pressed="false" hidden title="Live sound only: a model learned from music decides where kicks start">Neural kicks</button>
   <h2>Colors</h2>
   ${slider('red', 'Red: kicks and bass', 400)}${slider('blue', 'Blue: mids and melody', 100)}${slider('purple', 'Purple: highs', 100)}
   ${slider('fullness', 'Fuller with melody', 300)}
@@ -136,6 +137,19 @@ function showFollow() {
   showKnobs();
 }
 follow.onclick = () => { following = !following; keep({ riser: following }); showFollow(); };
+
+// Neural kicks: for live sound, a kick model learned from music decides where
+// each kick starts, in place of the hand-made detector. The model is a file,
+// KickModel.bin, next to the program; without it the button stays hidden.
+const neuralButton = find('#neural');
+let kickModel: ArrayBuffer | null = null, neural = !!kept.neural;
+const sendModel = (to: Worker | null) => to?.postMessage({ model: neural && kickModel ? kickModel.slice(0) : null });
+function showNeural() { neuralButton.hidden = !kickModel; neuralButton.setAttribute('aria-pressed', String(neural)); }
+neuralButton.onclick = () => { neural = !neural; keep({ neural }); showNeural(); sendModel(worker); };
+void fetch('/kick-model').then(r => r.ok ? r.arrayBuffer() : null).catch(() => null).then(bytes => {
+  kickModel = bytes && bytes.byteLength > 8 ? bytes : null;
+  showNeural(); sendModel(worker);
+});
 // How much red is going, eased so the cleared band doesn't flicker.
 let cleared = 0;
 showFollow();
@@ -227,6 +241,7 @@ function listen(query: string) {
     if (typeof data === 'string') { trouble = data; mine.terminate(); worker = null; address = ''; }
     else lane.push(data);
   };
+  sendModel(mine);
   mine.postMessage(location.origin + '/audio?' + query);
 }
 
