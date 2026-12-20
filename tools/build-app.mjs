@@ -1,7 +1,7 @@
 // Builds the standalone visualizer: one Windows program with its page inside.
 //   npm run app   ->  dist-app/Particle Visualizer.exe
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keepVersion, makePage, pageHash } from './app-page.mjs';
@@ -22,8 +22,14 @@ const page = keepVersion(join(root, 'dist-app', 'Versions'), raw, unsaved
   ? { id: `${commit}-${pageHash(raw)}`, title: 'Unsaved changes after: ' + subject, when: new Date().toISOString() }
   : { id: commit, title: subject, when: new Date(git('log', '-1', '--format=%cI')).toISOString() });
 writeFileSync(join(temp, 'page.html'), page);
-// Put version switching into every page the program serves.
-copyFileSync(join(app, 'versions.js'), join(temp, 'versions.js'));
+// Put version switching into every page the program serves, and after it any
+// scripts of this machine's own from the gitignored private/ folder.
+const own = join(root, 'private'), mine = existsSync(own) ? readdirSync(own).sort() : [];
+const scripts = mine.filter(f => f.endsWith('.js')).map(f => readFileSync(join(own, f), 'utf8'));
+writeFileSync(join(temp, 'versions.js'), [readFileSync(join(app, 'versions.js'), 'utf8'), ...scripts].join('\n;\n'));
+// private/extras.c, if there, adds routes to the program's server (see capture.c).
+const extras = mine.includes('extras.c') ? ['-DPV_EXTRAS="' + join(own, 'extras.c').replaceAll('\\', '/') + '"'] : [];
+if (scripts.length || extras.length) console.log('With private additions:', mine.join(', '));
 copyFileSync(join(app, 'app.ico'), join(temp, 'app.ico'));
 writeFileSync(join(temp, 'app.rc'), 'APP ICON "app.ico"\nPAGE RCDATA "page.html"\nSWITCH RCDATA "versions.js"\n');
 
@@ -34,7 +40,7 @@ function run(...args) {
 }
 const made = join(temp, 'made.exe');
 run('rc', 'app.rc', 'app.res');
-run('cc', '-target', 'x86_64-windows-gnu', '-O2', '-s', '-Wall', '-Wextra', '-o', made, join(app, 'capture.c'), join(app, 'window.c'), join(app, 'playing.c'), 'app.res',
+run('cc', '-target', 'x86_64-windows-gnu', '-O2', '-s', '-Wall', '-Wextra', ...extras, '-o', made, join(app, 'capture.c'), join(app, 'window.c'), join(app, 'playing.c'), 'app.res',
   ...['ws2_32', 'ole32', 'mmdevapi', 'version', 'shell32', 'advapi32', 'user32', 'gdi32', 'dwmapi', 'propsys'].map(l => '-l' + l), '-Wl,--subsystem,windows');
 // A running program can't be overwritten but can be moved. An open window keeps
 // the old version until it is closed.
