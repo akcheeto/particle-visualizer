@@ -329,14 +329,15 @@ static void put_tag(Text *t, IPropertyStore *store, const PROPERTYKEY *key) {
 
 static const PROPERTYKEY kGenre = { { 0x56A3372E, 0xCE9C, 0x11D2, { 0x9F, 0x0E, 0x00, 0x60, 0x97, 0xC6, 0x86, 0xF6 } }, 11 };
 static const PROPERTYKEY kGrouping = { { 0x56A3372E, 0xCE9C, 0x11D2, { 0x9F, 0x0E, 0x00, 0x60, 0x97, 0xC6, 0x86, 0xF6 } }, 33 };
-static void chunk_tags(const wchar_t *path, wchar_t *genre, wchar_t *group, wchar_t *title, wchar_t *artist);
+static const PROPERTYKEY kAlbum = { { 0x56A3372E, 0xCE9C, 0x11D2, { 0x9F, 0x0E, 0x00, 0x60, 0x97, 0xC6, 0x86, 0xF6 } }, 4 };
+static void chunk_tags(const wchar_t *path, wchar_t *genre, wchar_t *group, wchar_t *title, wchar_t *artist, wchar_t *album);
 static void read_prop(IPropertyStore *store, const PROPERTYKEY *key, wchar_t *out);
 
 // A Crate song's genre and grouping text, where djgrab writes "#techno# #prog-house#".
 static void put_genre_tags(Text *out, const wchar_t *path, IPropertyStore *store) {
-  wchar_t genre[512] = L"", group[512] = L"", title[512] = L"", artist[512] = L"", both[1100];
+  wchar_t genre[512] = L"", group[512] = L"", title[512] = L"", artist[512] = L"", album[512] = L"", both[1100];
   const wchar_t *dot = wcsrchr(path, L'.');
-  if (dot && !_wcsicmp(dot, L".wav")) chunk_tags(path, genre, group, title, artist);
+  if (dot && !_wcsicmp(dot, L".wav")) chunk_tags(path, genre, group, title, artist, album);
   else { read_prop(store, &kGenre, genre); read_prop(store, &kGrouping, group); }
   _snwprintf(both, 1100, L"%ls %ls", genre, group); both[1099] = 0;
   puts_(out, ",\"tagged\":"); put_string(out, both);
@@ -500,8 +501,8 @@ static void id3_text(const unsigned char *at, int n, wchar_t *out, int room) {
     for (int i = 0; i < k; i++) if (!out[i]) out[i] = L' ';
   }
 }
-// Genre (TCON, else TIT1), title and artist from an ID3v2 tag held in memory.
-static void id3_tags(const unsigned char *tag, int n, wchar_t *genre, wchar_t *group, wchar_t *title, wchar_t *artist) {
+// Genre (TCON, else TIT1), title, artist and album from an ID3v2 tag held in memory.
+static void id3_tags(const unsigned char *tag, int n, wchar_t *genre, wchar_t *group, wchar_t *title, wchar_t *artist, wchar_t *album) {
   if (n < 10 || memcmp(tag, "ID3", 3)) return;
   int version = tag[3], size = (tag[6] & 127) << 21 | (tag[7] & 127) << 14 | (tag[8] & 127) << 7 | (tag[9] & 127);
   int at = 10, end = 10 + size < n ? 10 + size : n;
@@ -515,11 +516,12 @@ static void id3_tags(const unsigned char *tag, int n, wchar_t *genre, wchar_t *g
     else if (!memcmp(f, "TIT1", 4)) id3_text(f + 10, len, group, 512);
     else if (!memcmp(f, "TIT2", 4) && !title[0]) id3_text(f + 10, len, title, 512);
     else if (!memcmp(f, "TPE1", 4) && !artist[0]) id3_text(f + 10, len, artist, 512);
+    else if (!memcmp(f, "TALB", 4) && !album[0]) id3_text(f + 10, len, album, 512);
     at += 10 + len;
   }
 }
 // WAV and AIFF keep ID3 in a chunk of their own, which Windows doesn't read.
-static void chunk_tags(const wchar_t *path, wchar_t *genre, wchar_t *group, wchar_t *title, wchar_t *artist) {
+static void chunk_tags(const wchar_t *path, wchar_t *genre, wchar_t *group, wchar_t *title, wchar_t *artist, wchar_t *album) {
   HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
   unsigned char head[12]; DWORD got;
   if (f == INVALID_HANDLE_VALUE) return;
@@ -535,7 +537,7 @@ static void chunk_tags(const wchar_t *path, wchar_t *genre, wchar_t *group, wcha
         if (!_strnicmp((const char *)c, "id3 ", 4)) {
           unsigned keep = size < (4u << 20) ? size : (4u << 20);
           unsigned char *tag = malloc(keep);
-          if (tag && ReadFile(f, tag, keep, &got, NULL)) id3_tags(tag, (int)got, genre, group, title, artist);
+          if (tag && ReadFile(f, tag, keep, &got, NULL)) id3_tags(tag, (int)got, genre, group, title, artist, album);
           free(tag);
           break;
         }
@@ -575,14 +577,14 @@ static void list_folder(Text *out, wchar_t *path, int len) {
       }
       if (!is_music(name) || len + 1 + lstrlenW(name) >= ROOM - 2) continue;
       path[len] = L'\\'; lstrcpyW(path + len + 1, name);
-      wchar_t genre[512] = L"", group[512] = L"", title[512] = L"", artist[512] = L"";
+      wchar_t genre[512] = L"", group[512] = L"", title[512] = L"", artist[512] = L"", album[512] = L"";
       const wchar_t *dot = wcsrchr(name, L'.');
-      if (!_wcsicmp(dot, L".wav") || !_wcsicmp(dot, L".aif") || !_wcsicmp(dot, L".aiff")) chunk_tags(path, genre, group, title, artist);
+      if (!_wcsicmp(dot, L".wav") || !_wcsicmp(dot, L".aif") || !_wcsicmp(dot, L".aiff")) chunk_tags(path, genre, group, title, artist, album);
       else {
         IPropertyStore *store = NULL;
         if (FAILED(SHGetPropertyStoreFromParsingName(path, NULL, GPS_DEFAULT, &kPropertyStore, (void **)&store))) store = NULL;
         read_prop(store, &kGenre, genre); read_prop(store, &kGrouping, group);
-        read_prop(store, &kTitle, title); read_prop(store, &kArtist, artist);
+        read_prop(store, &kTitle, title); read_prop(store, &kArtist, artist); read_prop(store, &kAlbum, album);
         if (store) IPropertyStore_Release(store);
       }
       puts_(&songs, first_song ? "\n{\"name\":" : ",\n{\"name\":"); first_song = 0;
@@ -591,6 +593,7 @@ static void list_folder(Text *out, wchar_t *path, int len) {
       puts_(&songs, ",\"grouping\":"); put_string(&songs, group);
       puts_(&songs, ",\"title\":"); put_string(&songs, title);
       puts_(&songs, ",\"artist\":"); put_string(&songs, artist);
+      puts_(&songs, ",\"album\":"); put_string(&songs, album);
       puts_(&songs, "}");
     } while (FindNextFileW(search, &found));
     FindClose(search);

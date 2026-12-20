@@ -2,7 +2,7 @@
 // tags ("#techno# #prog-house#" in the Genre field) as filters.
 import type { Entry } from './crate';
 
-interface Found { name: string; genre: string; grouping: string; title: string; artist: string }
+interface Found { name: string; genre: string; grouping: string; title: string; artist: string; album?: string }
 interface Song extends Found { tags: string[]; path: string }
 interface Folder { folders: string[]; songs: Song[] }
 interface Drive { root: string; label: string; removable: boolean }
@@ -41,7 +41,7 @@ export function library(box: HTMLElement, play: (entry: Entry, lane: number) => 
   const everything = () => [...folders.values()].flatMap(f => f.songs);
   const words = () => search.value.toLowerCase().split(/\s+/).filter(Boolean);
   const passes = (s: Song, w = words()) => s.tags.some(t => !off.has(t)) &&
-    w.every(x => (s.title + ' ' + s.artist + ' ' + s.name).toLowerCase().includes(x));
+    w.every(x => (s.title + ' ' + s.artist + ' ' + (s.album ?? '') + ' ' + s.name).toLowerCase().includes(x));
   /** Songs read so far that pass the filters, in the order the tree shows them. */
   const shown = (dir = root, w = words()): Song[] => {
     const f = folders.get(dir);
