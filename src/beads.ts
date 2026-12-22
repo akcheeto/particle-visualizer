@@ -472,7 +472,7 @@ export function beadField(seed: number) {
     // The belt coasts to a stop on a pause and gathers speed again on play,
     // so the whole field never halts or lurches in one frame.
     const moving = scroll / dt;
-    coast = playing && m > .99 ? moving : coast + (moving - coast) * (1 - Math.exp(-dt / (playing ? .3 : .5)));
+    coast = playing && m > .99 ? moving : coast + (moving - coast) * (1 - Math.exp(-dt / (playing ? .3 : feel.still ? .12 : .5)));
     scroll = coast * dt;
     const { strip, fraction, hit, resonance, formation, voiced } = lane;
     const upright = feel.vertical ?? 1, sideways = feel.horizontal ?? 1, keep = (feel.keep ?? 0) * m;
