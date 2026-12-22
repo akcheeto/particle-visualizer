@@ -70,7 +70,7 @@ func listing(_ folder: String) -> [String: Any] {
     var isFolder: ObjCBool = false
     guard files.fileExists(atPath: folder + "/" + name, isDirectory: &isFolder) else { continue }
     // Serato and rekordbox keep their own files on the stick.
-    if isFolder.boolValue { if !name.hasPrefix("_"), name.uppercased() != "PIONEER", !name.hasSuffix(".musiclibrary") { folders.append(name) } }
+    if isFolder.boolValue { if !name.hasPrefix("_Serato_"), name.uppercased() != "PIONEER", !name.hasSuffix(".musiclibrary") { folders.append(name) } }
     else if isMusic(name) { songs.append(name) }
   }
   var read = [[String: String]](repeating: [:], count: songs.count)

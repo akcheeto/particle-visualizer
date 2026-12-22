@@ -49,7 +49,11 @@ func programs() -> [Program] {
   var found: [pid_t: Program] = [:]
   for object in objects(system, kAudioHardwarePropertyProcessObjectList) {
     guard let process: pid_t = value(object, kAudioProcessPropertyPID, 0), process > 0 else { continue }
-    let playing = (value(object, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0, pid = owner(process)
+    let playing = (value(object, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0
+    var pid = owner(process)
+    // Firefox's helper answers for itself, but carries the browser's own name.
+    if NSRunningApplication(processIdentifier: pid)?.activationPolicy != .regular, let file = text(object, kAudioProcessPropertyBundleID), !file.isEmpty,
+       let app = NSRunningApplication.runningApplications(withBundleIdentifier: file).first(where: { $0.activationPolicy == .regular }) { pid = app.processIdentifier }
     if found[pid] != nil {
       found[pid]!.parts.append(object)
       found[pid]!.active = found[pid]!.active || playing
