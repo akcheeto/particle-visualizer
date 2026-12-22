@@ -35,7 +35,7 @@ import { WAVE_PER_FRAME } from './listen';
  * follows the kicks in MKIK, so raise them together. A section laid out in
  * another way needs a new name instead.
  */
-export const VERSIONS = { MLOW: 1, MSUB: 1, MKIK: 1, MMID: 1, MHIG: 1, MTUN: 1, MPIT: 1, MCLP: 1, MWAV: 1, MRIS: 1 };
+export const VERSIONS = { MLOW: 1, MSUB: 1, MKIK: 1, MMID: 1, MHIG: 1, MTUN: 1, MPIT: 1, MCLP: 2, MWAV: 1, MRIS: 1 };
 type Name = keyof typeof VERSIONS;
 const NAMES = Object.keys(VERSIONS) as Name[];
 

@@ -1,12 +1,13 @@
 // Songs from the crate folder, or dropped on the window, and the decks that play them.
-import { laneData, type Heard } from '../src/particle-lane';
+import { type laneData, type Heard } from '../src/particle-lane';
 import { beadField } from '../src/beads';
-import { STEMS, type Clip, type Song, type StemId } from '../src/model';
+import { STEMS, type Song, type StemId } from '../src/model';
 import { RATE } from './listen';
 import SongWorker from './song.worker?worker&inline';
 import type { Job, Measured, PackJob, RiserJob } from './song.worker';
 import { findBuilds, type Build, type Sound } from './riser';
 import { outdated, unpack, type Fresh } from './saved';
+import { songLane } from './look';
 import { gridOf, hitsOf } from './grid';
 import { storedGrid } from './serato';
 import { SPECTRUM_HZ, SPECTRUM_STRIDE as STRIDE } from '../src/spectrum';
@@ -120,14 +121,10 @@ async function study(entry: Entry, data: Blob, saved: Promise<Kept>, seconds: nu
       else if (kept.hash && outdated(kept.file).length) await save(await hear(data, late), kept, late);
     })().catch(() => {});
   }
-  // The lane code thinks in beats. Beat zero may sit anywhere, so a song with no known grid works too.
   const bpm = stems?.serato?.bpm ?? stems?.bpm ?? 120;
   const anchor = stems?.serato?.anchors[0] ?? { b: 0, t: stems?.firstBeat ?? 0 };
   const first = anchor.t - anchor.b * 60 / bpm;
-  const song = { bpm, beats: 1e6, firstBeat: first } as Song;
-  const clip: Clip = { song: 0, start: 0, inBeat: -first * bpm / 60, len: seconds * bpm / 60,
-    lanes: {}, loops: [], echoBeats: 1, bpm, grid: [{ b: 0, t: first }] };
-  const lane = { read: laneData(clip, song, heard), bpm, first: stems ? first : null, beat: 60 / bpm, bar, builds, stored: !!stems?.serato };
+  const lane = { read: songLane(heard, seconds, bpm, first), bpm, first: stems ? first : null, beat: 60 / bpm, bar, builds, stored: !!stems?.serato };
   // With no grid of its own, a song gets one from its kicks, for the bar lines.
   // A song's own Serato beatgrid comes first: it is the grid it was beatmatched with.
   const own = stems ? null : storedGrid(new Uint8Array(await data.arrayBuffer()));

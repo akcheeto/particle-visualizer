@@ -8,6 +8,7 @@ in vec4 bead;   // x across the lane, y, strength of attraction, size in pixels
 in vec4 kind;   // band, tone, glint, audio position before jitter
 uniform sampler2D envelope;
 uniform float fraction, scale, presence, activity, kick, thin, reach;
+uniform vec3 grow, post;   // how much wider, and brighter after the limit, each color is drawn
 uniform vec3 now;   // how hard each range is sounding at the playhead
 out vec4 color;
 
@@ -19,7 +20,7 @@ void main() {
   float amp = spec[band];
   gl_Position = vec4(2.*bead.x - 1., bead.y, 0., 1.);
   float beat = mix(.5, now[band], activity);
-  gl_PointSize = (bead.w + 2.*kind.z) * scale * (.75 + .5*beat);
+  gl_PointSize = (bead.w + 2.*kind.z) * scale * (.75 + .5*beat) * grow[band];
 
   // Deep, saturated colors. Nothing is ever lifted toward white: a louder
   // grain is a fuller red, blue or purple, and no paler than that.
@@ -47,11 +48,15 @@ void main() {
   light = mix(.62*presence, max(light, .1*presence*smoothstep(.002,.05,max(trace.b, max(spec.r, max(spec.g, spec.b))))), activity);
   if (band == 0) light *= 1.2;
   light = min(light, 1.) * kind.y * (1. + .22*kind.z);
-  // While red is going, blue and purple grains in a band across the middle
-  // of the lane fade away: three in four of them, and all of them as the band
-  // nears the full height. Red stays.
-  if (thin > 0. && reach > 0. && band != 0 && fract(kind.y*317.3 + bead.w*71.1) < .75 + .25*smoothstep(.8, 1., reach))
-    light *= 1. - thin*(1. - smoothstep(reach - .04, reach + .04, abs(bead.y)));
+  // While kicks land, blue and purple fade toward the middle of the lane. The
+  // fade has no edge: it is deepest at the center and thins out all the way up
+  // and down, and each grain has its own idea of how far it reaches.
+  if (thin > 0. && reach > 0. && band != 0) {
+    float far = bead.y / (reach * (.7 + .8*fract(kind.y*317.3 + bead.w*71.1)));
+    light *= 1. - .9*thin*exp(-far*far);
+  }
+  light = post[band] > 1. ? max(light, min(light*post[band], 1.)) : light*post[band];
+  light *= 1. - (kind.x - float(band)) / .4;   // grains coming in or going
   color = vec4(tint * light, clamp(1.6*light, 0., .9));
 }`;
 // A small matte grain with a soft rim. Grains cover what is behind them, so
@@ -68,7 +73,9 @@ void main() {
   pixel = vec4(color.rgb * shade * rim, color.a * rim);
 }`;
 
-type Lit = { strip: Uint8Array; fraction: number; now: Float32Array; formation: Float32Array };
+type Lit = { strip: Uint8Array; fraction: number; now: Float32Array; formation: Float32Array; grow?: number[]; post?: number[] };
+
+const SAME = [1, 1, 1];
 
 function context() {
   const canvas = document.createElement('canvas');
@@ -104,6 +111,7 @@ function grains(gl: WebGL2RenderingContext) {
   const kick = gl.getUniformLocation(program, 'kick')!;
   const thin = gl.getUniformLocation(program, 'thin')!;
   const reach = gl.getUniformLocation(program, 'reach')!;
+  const grow = gl.getUniformLocation(program, 'grow')!, post = gl.getUniformLocation(program, 'post')!;
   const vertices = gl.createVertexArray(), envelope = gl.createTexture();
   gl.bindVertexArray(vertices);
   const buffer = gl.createBuffer();
@@ -137,6 +145,8 @@ function grains(gl: WebGL2RenderingContext) {
     gl.uniform1f(kick, Math.min(1, lane.formation[0]));
     gl.uniform1f(thin, middle);
     gl.uniform1f(reach, cleared);
+    gl.uniform3fv(grow, lane.grow ?? SAME);
+    gl.uniform3fv(post, lane.post ?? SAME);
     gl.drawArrays(gl.POINTS, 0, count);
   };
 }

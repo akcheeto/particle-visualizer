@@ -19,6 +19,8 @@ export interface Feel {
   keep?: number;
   /** How hard the grains a kick gathered push apart when it lets go. 0 not at all, 1 is normal. */
   burst?: number;
+  /** Blue and purple grains fade as they come and go. Without it they are there or not from one step to the next. */
+  fade?: boolean;
   /** A pause keeps the picture: every grain stays as bright as it was and drifts on. Without it they all even out to one dim level. */
   still?: boolean;
   /** How many grains there are, against the number `reset` was given. Up to MOST. */
@@ -64,6 +66,7 @@ const GLIDE = .55;                       // how fast purple grains drift left, a
 const WIND = .75;                        // how far that drift follows the winding path, and the least purple moves at any slider setting
 const POKE = .22;                        // how far around the mouse grains feel it, in half heights
 const SHOVE = 40;                        // how hard the mouse pushes them away
+const FADE = .25;                        // seconds a blue or purple grain takes to come or go, when they fade
 const NODE = 10;                         // floats per grid node: three currents, then the crowding push for red and for the rest
 
 function lcg(seed: number) {
@@ -141,6 +144,9 @@ export function beadField(seed: number) {
   let live = 1, shown = 0, paused = false;
   let visible = 0;
   const density = [-1, -1, -1];
+  // How much of each grain is there, and whether that is being kept.
+  const there = new Float32Array(MAX_BEADS);
+  let fading = false, fresh = true;
   const bands = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0];
   for (let i = 0; i < MAX_BEADS; i++) {
     const b = band[i] = bands[i % 10];
@@ -186,20 +192,34 @@ export function beadField(seed: number) {
 
   // A stable subset of each colour. Changing one slider never rescatters
   // the other grains. The last vertices cover the earlier ones in WebGL.
-  function select(red: number, blue: number, purple: number) {
-    if (density[0] === red && density[1] === blue && density[2] === purple) return;
+  // With `fade`, the grains just added or left out are drawn part way for a moment.
+  function select(red: number, blue: number, purple: number, fade = false, dt = 0) {
+    const same = density[0] === red && density[1] === blue && density[2] === purple;
+    if (same && !fade && !fading) return;
+    // Start from what is on screen.
+    if (fade && !fading) { there.fill(0); for (let k = 0; k < visible; k++) there[order[k]] = 1; }
+    fading = fade;
     density[0] = red; density[1] = blue; density[2] = purple;
     visible = 0;
     for (const b of [1, 2, 0]) {
       // Red can go past its share: above 100% it draws on grains beyond the
       // amount, up to every red grain there is.
       let remaining = Math.round(count * (b === 0 ? .4 : .3) * density[b]);
-      for (let i = 0, end = b === 0 ? MAX_BEADS : count; i < end && remaining > 0; i++) {
+      const soft = fade && b !== 0;
+      for (let i = 0, end = b === 0 ? MAX_BEADS : count; i < end && (soft || remaining > 0); i++) {
         if (band[i] !== b) continue;
+        let kind = b;
+        if (soft) {
+          const u = there[i] = remaining > 0 ? Math.min(1, there[i] + dt / FADE) : Math.max(0, there[i] - dt / FADE);
+          remaining--;
+          if (!u) continue;
+          // The fade rides on the band number, which stays the nearest whole one.
+          kind = b + .4 * (1 - u * u * (3 - 2 * u));
+        } else remaining--;
         const src = i * BEAD_FLOATS, dest = visible * BEAD_FLOATS;
         for (let k = 3; k <= 6; k++) out[dest + k] = appearance[src + k];
+        out[dest + 4] = kind;
         order[visible++] = i;
-        remaining--;
       }
     }
   }
@@ -282,6 +302,7 @@ export function beadField(seed: number) {
     base = count = Math.min(BEADS, beads); amount = 1;
     width = 2 * aspect;
     density.fill(-1);
+    fresh = true;
     select(1, 1, 1);
     tick = 0;
     measure();
@@ -455,7 +476,9 @@ export function beadField(seed: number) {
       density.fill(-1);
       measure();
     }
-    select(feel.red, feel.blue, feel.purple);
+    // Grains scattered afresh are simply there.
+    select(feel.red, feel.blue, feel.purple, feel.fade, fresh ? Infinity : dt);
+    fresh = false;
     keepLight(!!feel.still, playing, dt);
     if (!count || !(dt > 0)) { pack(); return; }
     // The music lets go of the grains, and takes them back, over a moment
