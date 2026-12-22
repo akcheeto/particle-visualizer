@@ -8,6 +8,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
   private var window: NSWindow!
   private var view: WKWebView!
   private var awake: NSObjectProtocol?   // keeps the screen on while it is filled
+  private var asked: String?             // a song to open, until the page is there to hear of it
+  private var ready = false
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     keepThisVersion()
@@ -60,6 +62,22 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
     window.makeKeyAndOrderFront(nil)
     return false
+  }
+
+  // A song opened with this program: from Finder, dropped on its icon in the Dock,
+  // or with open -a. With --paused, it waits for Play.
+  func application(_ application: NSApplication, open urls: [URL]) {
+    asked = urls.first { musicPath($0.path) != nil }?.path ?? asked
+    openAsked()
+  }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ready = webView.url?.host == "127.0.0.1"; openAsked() }
+  private func openAsked() {
+    guard ready, let path = asked else { return }
+    asked = nil
+    let tags = Tags(path)
+    let song: [String: Any] = ["path": path, "title": tags.title, "artist": tags.artist, "paused": CommandLine.arguments.contains("--paused")]
+    guard let detail = try? JSONSerialization.data(withJSONObject: song) else { return }
+    view.evaluateJavaScript("dispatchEvent(new CustomEvent('macopen', { detail: \(String(decoding: detail, as: UTF8.self)) }))", completionHandler: nil)
   }
 
   // The page asks for full screen (F, or a double-click), and hears when it changes.

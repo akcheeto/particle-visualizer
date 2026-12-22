@@ -161,7 +161,8 @@ export function deck(seed: number) {
   const self = {
     sound, beads, entry: null as Entry | null, lane: null as Lane | null, loading: 0, trouble: '',
     now: 0, span: 0, aspect: 0,
-    async load(entry: Entry) {
+    /** Reads a song and plays it, or leaves that to the Play button. */
+    async load(entry: Entry, paused = false) {
       self.eject();
       const { signal } = job = new AbortController();
       self.entry = entry; self.loading = 0; self.trouble = '';
@@ -179,7 +180,7 @@ export function deck(seed: number) {
         const lane = await study(entry, data, saved, sound.duration, signal, part => { if (!signal.aborted) self.loading = part; });
         signal.throwIfAborted();
         self.lane = lane; self.now = 0;
-        await sound.play();
+        if (!paused) await sound.play();
       } catch (err) {
         if (signal.aborted) return;
         self.trouble = err instanceof Error ? err.message : String(err);

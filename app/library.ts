@@ -18,6 +18,12 @@ const tagsOf = (f: Found) => {
 };
 const saved = <T>(key: string, fallback: T): T => { try { return JSON.parse(localStorage.getItem(key) ?? '') ?? fallback; } catch { return fallback; } };
 
+/** A song anywhere on the computer, to play. */
+export const songAt = (path: string, title: string, artist: string): Entry => ({
+  id: 'usb:' + path, title: title || path.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, ''), artist, bpm: 0, key: '', stems: null,
+  url: '/file?path=' + encodeURIComponent(path),
+});
+
 export function library(box: HTMLElement, play: (entry: Entry, lane: number) => void, playing: () => (string | undefined)[]) {
   box.innerHTML = `
     <header><h2>USB library</h2><p></p></header>
@@ -59,10 +65,7 @@ export function library(box: HTMLElement, play: (entry: Entry, lane: number) => 
     for (const s of everything()) if (passes(s, w)) for (const t of s.tags) if (!off.has(t)) groups.set(t, [...(groups.get(t) ?? []), s]);
     return [...groups].sort((a, b) => b[1].length - a[1].length);
   };
-  const entryOf = (s: Song): Entry => ({
-    id: 'usb:' + s.path, title: s.title || s.name.replace(/\.[^.]+$/, ''), artist: s.artist, bpm: 0, key: '', stems: null,
-    url: '/file?path=' + encodeURIComponent(s.path),
-  });
+  const entryOf = (s: Song) => songAt(s.path, s.title, s.artist);
   // A genre shown alone stays alone while the rest of the stick is read.
   let alone = '';
   const isolate = (tag: string) => {

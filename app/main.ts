@@ -10,7 +10,7 @@ import { camelot } from '../src/camelot';
 import { riserAt } from './riser';
 import { centerFade, DEFAULTS, filled, fuller, settings, shape, spill, type Data, type Knob, type Settings } from './look';
 import { deck, dropped, readCrate, type Deck, type Entry } from './crate';
-import { library } from './library';
+import { library, songAt } from './library';
 
 const find = <T extends HTMLElement = HTMLButtonElement>(s: string) => document.querySelector<T>(s)!;
 const screen = screenOn(find<HTMLCanvasElement>('#stage')), { canvas } = screen;
@@ -317,8 +317,8 @@ const genrePick = shelf.querySelector<HTMLSelectElement>('#genre-pick')!;
 genrePick.onchange = () => { localStorage.setItem('crate-genre', genrePick.value); showCards(); };
 const inGenre = (e: Entry) => !genrePick.value || (genrePick.value === '-' ? !e.tags?.length : !!e.tags?.includes(genrePick.value));
 
-async function play(entry: Entry, at: number) {
-  const job = decks[at].load(entry);
+async function play(entry: Entry, at: number, paused = false) {
+  const job = decks[at].load(entry, paused);
   connect(); showDecks(); showCards(); say();
   await job;
   showDecks(); say();
@@ -499,6 +499,13 @@ function showFull(full: boolean) { filling = full; find('#full').textContent = f
 addEventListener('macfullscreen', e => showFull((e as CustomEvent<boolean>).detail));
 const usbBox = find<HTMLElement>('#library'), usb = find('#usb');
 const usbList = library(usbBox, (entry, lane) => void play(entry, Math.min(lane, decks[0].entry ? 1 : 0)), () => decks.map(d => d.entry?.id));
+// A song opened with the Mac app takes the place of whatever is playing.
+addEventListener('macopen', e => {
+  const { path, title, artist, paused } = (e as CustomEvent<{ path: string; title: string; artist: string; paused: boolean }>).detail;
+  closeAll();
+  decks[1].eject();
+  void play(songAt(path, title, artist), 0, paused);
+});
 usb.onclick = () => { open(sources, pick, false); open(shelf, songs, false); open(usbBox, usb, usbBox.hidden); if (!usbBox.hidden) usbList.show(); };
 pick.onclick = () => { open(usbBox, usb, false); open(shelf, songs, false); open(sources, pick, sources.hidden); if (!sources.hidden) void refresh(); };
 songs.onclick = () => { open(sources, pick, false); open(usbBox, usb, false); open(shelf, songs, shelf.hidden); if (!shelf.hidden) void readShelf(); };

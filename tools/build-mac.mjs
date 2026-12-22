@@ -52,6 +52,12 @@ writeFileSync(join(inside, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?
   <key>LSMinimumSystemVersion</key><string>14.4</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>Song</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>None</string>
+    <key>LSItemContentTypes</key><array><string>public.audio</string></array>
+  </dict></array>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSAudioCaptureUsageDescription</key><string>Particle Vis turns the sound your Mac is playing into particles. It never keeps the sound or sends it anywhere.</string>
   <key>NSMicrophoneUsageDescription</key><string>Particle Vis turns the input you pick into particles. It never keeps the sound or sends it anywhere.</string>
