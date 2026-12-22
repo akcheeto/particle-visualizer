@@ -8,9 +8,10 @@
 // each. A song that is there already and up to date is left alone, so it can be
 // stopped and started again. What other programs put in a file is kept.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const RATE = 48000, LONGEST = 20 * 60;
@@ -32,7 +33,11 @@ const measure = job => new Promise(resolve => { heard.push(resolve); globalThis.
 
 function decode(file) {
   return new Promise((resolve, reject) => {
-    const ff = spawn('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:a:0', '-t', String(LONGEST + 1), '-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    // ffmpeg looks at what comes after a WAV's sound first, and refuses the file
+    // if it is broken there. Read from a pipe, it never gets to that.
+    const piped = /\.wav$/i.test(file);
+    const ff = spawn('ffmpeg', ['-v', 'error', '-i', piped ? 'pipe:0' : file, '-map', '0:a:0', '-t', String(LONGEST + 1), '-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-'], { stdio: [piped ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    if (piped) pipeline(createReadStream(file), ff.stdin).catch(() => {});   // ffmpeg may stop before the end
     const blocks = [];
     let trouble = '';
     ff.stdout.on('data', b => blocks.push(b));
