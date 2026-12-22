@@ -21,6 +21,9 @@
 //   MWAV  the kicks' waveform, only where the lane can draw it
 //   MRIS  what build-ups are found from, ten times a second, as f32: all the
 //         `low`s, then all the `high`s, `bright`s and `noise`s
+// One more may be there, made by other means than listening to the finished song:
+//   KICK  the kicks, as MKIK has them, but found in the drums alone. They take the
+//         place of those in MKIK, if MWAV holds the waveform at every one of them.
 // Other programs may add sections of their own. They are skipped here, and
 // kept, with their versions, when the rest is made again.
 import type { Heard } from '../src/particle-lane';
@@ -42,6 +45,8 @@ const NAMES = Object.keys(VERSIONS) as Name[];
 export interface Saved { heard: Heard; sounds: Sound[]; seconds: number }
 /** What was measured this time: `heard` gives every section but MRIS, and `sounds` that one. */
 export interface Fresh { heard?: Heard; sounds?: Sound[]; seconds: number }
+/** Kicks found in the drums alone: a level for each frame, and the version of what found them. */
+export interface Kicks { levels: Uint8Array<ArrayBuffer>; version: number }
 
 const MAGIC = 0x31535650, HEADER = 32, AUDIO_HASH = 1;   // 'PVS1'
 /** Where each section's bytes sit in what was heard. */
@@ -64,29 +69,49 @@ function split(values: ArrayLike<number>) {
 }
 const joined = (bytes: Uint8Array, i: number, n: number) => bytes[i] << 8 | bytes[n + i];
 
-/** Where the lane reads a kick's waveform: from each kick (as particle-lane.ts finds them) to the next one, or as far as it is ever drawn. */
-function stretches(drums: Uint8Array) {
-  const from: number[] = [], frames = drums.length / STRIDE;
-  for (let j = 0, last = -1000; j < frames; j++) {
-    const level = drums[j * STRIDE + 3];
-    if (j - last > 20 && level >= 48 && level - (drums[(j - 1) * STRIDE + 3] ?? 0) > 22) from.push(last = j);
+/** A level for each frame, as the change from the frame before, and back. */
+function changes(levels: Uint8Array) {
+  const out = new Uint8Array(levels.length);
+  for (let j = 0, before = 0; j < levels.length; j++) { out[j] = levels[j] - before; before = levels[j]; }
+  return out;
+}
+function summed(from: Uint8Array<ArrayBuffer>) {
+  for (let j = 1; j < from.length; j++) from[j] += from[j - 1];
+  return from;
+}
+/** The levels at just this many frames. Sounds split from a song can come out a frame or two longer or shorter. */
+function fitted(levels: Uint8Array<ArrayBuffer>, frames: number) {
+  const out = new Uint8Array(frames);
+  out.set(levels.subarray(0, frames));
+  return out;
+}
+
+/** Where the kicks start, as particle-lane.ts finds them. */
+function starts(levels: Uint8Array) {
+  const from: number[] = [];
+  for (let j = 0, last = -1000; j < levels.length; j++) {
+    if (j - last > 20 && levels[j] >= 48 && levels[j] - (levels[j - 1] ?? 0) > 22) from.push(last = j);
   }
+  return from;
+}
+/** Where the lane reads a kick's waveform: from each kick to the next one, or as far as it is ever drawn. */
+function stretches(from: number[], frames: number) {
   return from.map((start, k) => {
     const first = Math.max(0, start - 1);   // a sample to either side, to draw between
     return { first, count: Math.min(from[k + 1] ?? frames, start + LONGEST, frames - 1) + 1 - first };
   });
 }
-function packWave(drums: Uint8Array, wave: Int16Array) {
-  const parts = stretches(drums), changes: number[] = [];
+function packWave(kicks: number[], wave: Int16Array, frames: number) {
+  const parts = stretches(kicks, frames), bends: number[] = [];
   for (const { first, count } of parts) {
     // What is left after carrying on in a straight line from the two before.
     for (let k = first * WAVE_PER_FRAME, end = k + count * WAVE_PER_FRAME, a = 0, b = 0; k < end; k++) {
       const v = Math.min(2047, Math.round((wave[k] ?? 0) / COARSE)), left = v - 2 * b + a;
-      changes.push(left << 1 ^ left >> 31);
+      bends.push(left << 1 ^ left >> 31);
       a = b; b = v;
     }
   }
-  const body = split(changes), out = new Uint8Array(4 + 8 * parts.length + body.length), at = new DataView(out.buffer);
+  const body = split(bends), out = new Uint8Array(4 + 8 * parts.length + body.length), at = new DataView(out.buffer);
   at.setUint32(0, parts.length, true);
   parts.forEach(({ first, count }, k) => { at.setUint32(4 + 8 * k, first, true); at.setUint32(8 + 8 * k, count, true); });
   out.set(body, 4 + 8 * parts.length);
@@ -104,6 +129,15 @@ function unpackWave(bytes: Uint8Array, frames: number) {
     }
   }
   return wave;
+}
+/** Whether a saved waveform holds the start of every one of these kicks, and what the lane draws after it. */
+function holds(bytes: Uint8Array, kicks: number[], frames: number) {
+  const at = new DataView(bytes.buffer, bytes.byteOffset), there = new Uint8Array(frames);
+  for (let k = 0, parts = at.getUint32(0, true); k < parts; k++) {
+    const first = at.getUint32(4 + 8 * k, true);
+    there.fill(1, first, first + at.getUint32(8 + 8 * k, true));
+  }
+  return stretches(kicks, frames).every(({ first, count }) => !there.subarray(first, first + count).includes(0));
 }
 
 interface Section { version: number; body: Uint8Array<ArrayBuffer> }
@@ -129,24 +163,37 @@ export function outdated(file: ArrayBuffer | null): Name[] {
   return NAMES.filter(name => had?.sections.get(name)?.version !== VERSIONS[name]);
 }
 
-/** Makes the file. `hash` is the song's hash, in hex. What wasn't measured this time is taken over from `old`. */
-export async function pack({ heard, sounds, seconds }: Fresh, hash: string, old: ArrayBuffer | null = null) {
+/** The kicks a file has that were found in the drums alone. Null if it has none. */
+export async function kicksIn(file: ArrayBuffer): Promise<Kicks | null> {
+  const found = open(file)?.sections.get('KICK');
+  return found ? { levels: summed(await through(found.body, new DecompressionStream('deflate'))), version: found.version } : null;
+}
+
+/**
+ * Makes the file. `hash` is the song's hash, in hex. What wasn't measured this
+ * time is taken over from `old`. `kicks` are new ones for KICK, and need `heard`,
+ * because the waveform is saved around them too.
+ */
+export async function pack({ heard, sounds, seconds }: Fresh, hash: string, old: ArrayBuffer | null = null, kicks: Kicks | null = null) {
   const again = outdated(old), made: [string, number, Uint8Array<ArrayBuffer>][] = [];
   const add = async (name: Name, bytes: () => Uint8Array<ArrayBuffer>) => {
-    if (again.includes(name)) made.push([name, VERSIONS[name], await through(bytes(), new CompressionStream('deflate'))]);
+    if (again.includes(name) || kicks && name === 'MWAV') made.push([name, VERSIONS[name], await through(bytes(), new CompressionStream('deflate'))]);
   };
   if (heard) {
     const { spectrum, claps, drumWave } = heard, frames = spectrum.drums.length / STRIDE;
     for (const [name, stem, channel] of LEVELS) await add(name, () => {
-      const from = spectrum[stem], out = new Uint8Array(frames);
-      for (let j = 0, before = 0; j < frames; j++) { const v = from[j * STRIDE + channel]; out[j] = v - before; before = v; }
-      return out;
+      const from = spectrum[stem];
+      return changes(Uint8Array.from({ length: frames }, (_, j) => from[j * STRIDE + channel]));
     });
     await add('MCLP', () => {
       const snaps = Uint16Array.from({ length: frames }, (_, j) => Math.round(Math.max(0, Math.min(1, claps?.[j] ?? 0)) * 65535));
       return split(snaps.map((v, j) => v - (snaps[j - 1] ?? 0)));
     });
-    await add('MWAV', () => packWave(spectrum.drums, drumWave));
+    // Both sets of kicks: each file shows one, and the other is what it falls back to.
+    const found = kicks ?? (old && await kicksIn(old)), own = Uint8Array.from({ length: frames }, (_, j) => spectrum.drums[j * STRIDE + 3]);
+    const all = new Set([...starts(own), ...found ? starts(fitted(found.levels, frames)) : []]);
+    await add('MWAV', () => packWave([...all].sort((a, b) => a - b), drumWave, frames));
+    if (kicks) made.push(['KICK', kicks.version, await through(changes(kicks.levels), new CompressionStream('deflate'))]);
   }
   if (sounds) await add('MRIS', () => new Uint8Array(Float32Array.from(RISING.flatMap(key => sounds.map(s => s[key]))).buffer));
   const had = old && open(old);
@@ -184,10 +231,12 @@ export async function unpack(data: ArrayBuffer): Promise<Saved | null> {
 
     const spectrum = { drums: new Uint8Array(frames * STRIDE), bass: new Uint8Array(0), vocals: new Uint8Array(frames * STRIDE), other: new Uint8Array(frames * STRIDE) };
     for (const [name, stem, channel] of LEVELS) {
-      const from = found[name], to = spectrum[stem];
+      const from = summed(found[name]), to = spectrum[stem];
       if (from.length !== frames) return null;
-      for (let j = 0, v = 0; j < frames; j++) to[j * STRIDE + channel] = v = v + from[j] & 255;
+      for (let j = 0; j < frames; j++) to[j * STRIDE + channel] = from[j];
     }
+    const kicks = await kicksIn(data), levels = kicks && fitted(kicks.levels, frames);
+    if (levels && holds(found.MWAV, starts(levels), frames)) for (let j = 0; j < frames; j++) spectrum.drums[j * STRIDE + 3] = levels[j];
     const claps = new Float32Array(frames);
     for (let j = 0, v = 0; j < frames; j++) claps[j] = (v = v + joined(found.MCLP, j, frames) & 65535) / 65535;
     const rising = new Float32Array(found.MRIS.buffer), n = rising.length / RISING.length, none = new Float32Array(0);
