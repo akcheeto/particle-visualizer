@@ -26,6 +26,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     let config = WKWebViewConfiguration()
     config.mediaTypesRequiringUserActionForPlayback = []   // songs start without a click first
     config.userContentController.add(self, name: "fullScreen")
+    config.userContentController.add(self, name: "ready")
     view = WKWebView(frame: .zero, configuration: config)
     view.navigationDelegate = self
     view.uiDelegate = self
@@ -70,7 +71,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     asked = urls.first { musicPath($0.path) != nil }?.path ?? asked
     openAsked()
   }
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ready = webView.url?.host == "127.0.0.1"; openAsked() }
   private func openAsked() {
     guard ready, let path = asked else { return }
     asked = nil
@@ -80,8 +80,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     view.evaluateJavaScript("dispatchEvent(new CustomEvent('macopen', { detail: \(String(decoding: detail, as: UTF8.self)) }))", completionHandler: nil)
   }
 
-  // The page asks for full screen (F, or a double-click), and hears when it changes.
-  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) { window.toggleFullScreen(nil) }
+  // The page says when it can open songs. It asks for full screen (F, or a double-click), and hears when that changes.
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    if message.name == "ready" { ready = true; openAsked() } else { window.toggleFullScreen(nil) }
+  }
   func windowDidEnterFullScreen(_ notification: Notification) {
     awake = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Full screen")
     tellPage(true)

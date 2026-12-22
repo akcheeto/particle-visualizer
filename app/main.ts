@@ -492,7 +492,7 @@ function wake() {
   }, 2500);
 }
 // The Mac's window fills the screen itself, and says when it does.
-const mac = (window as { webkit?: { messageHandlers?: { fullScreen?: { postMessage(to: null): void } } } }).webkit?.messageHandlers?.fullScreen;
+const shell = (window as { webkit?: { messageHandlers?: Partial<Record<'fullScreen' | 'ready', { postMessage(to: null): void }>> } }).webkit?.messageHandlers, mac = shell?.fullScreen;
 let filling = false;
 const fullScreen = () => void (mac ? mac.postMessage(null) : filling ? document.exitFullscreen() : document.documentElement.requestFullscreen());
 function showFull(full: boolean) { filling = full; find('#full').textContent = full ? 'Exit full screen' : 'Full screen'; }
@@ -506,6 +506,7 @@ addEventListener('macopen', e => {
   decks[1].eject();
   void play(songAt(path, title, artist), 0, paused);
 });
+shell?.ready?.postMessage(null);
 usb.onclick = () => { open(sources, pick, false); open(shelf, songs, false); open(usbBox, usb, usbBox.hidden); if (!usbBox.hidden) usbList.show(); };
 pick.onclick = () => { open(usbBox, usb, false); open(shelf, songs, false); open(sources, pick, sources.hidden); if (!sources.hidden) void refresh(); };
 songs.onclick = () => { open(sources, pick, false); open(usbBox, usb, false); open(shelf, songs, shelf.hidden); if (!shelf.hidden) void readShelf(); };
