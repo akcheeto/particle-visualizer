@@ -60,6 +60,21 @@ export function dropSyllables(claps: Float32Array, l: Float32Array, r: Float32Ar
 export function flattenWords(levels: Uint8Array, stride: number, at: number, l: Float32Array, r: Float32Array) {
   const hear = hearing(l, r), n = Math.floor(levels.length / stride);
   const high = Float32Array.from({ length: n }, (_, f) => levels[f * stride + at]);
+  // How far each frame stands out of what came just before it.
+  const rise = new Float32Array(n);
+  for (let f = 30; f < n; f++) { let bed = 0; for (let j = f - 25; j < f - 3; j++) bed += high[j] / 22; rise[f] = Math.max(0, high[f] - bed); }
+  const top = (f: number) => { let most = 0; for (let j = Math.max(0, f - 2); j <= Math.min(n - 1, f + 2); j++) most = Math.max(most, rise[j]); return most; };
+  /** How well the same burst comes back at a steady pace, three times before and three after. 1 is exactly. */
+  const repeats = (f: number) => {
+    const own = top(f) + 4;
+    let best = 0;
+    for (let pace = 75; pace <= 260; pace++) {
+      let sum = 0;
+      for (let k = -3; k <= 3; k++) if (k) { const other = (top(f + k * pace) + 4) / own; sum += Math.min(other, 1 / other); }
+      best = Math.max(best, sum / 6);
+    }
+    return best;
+  };
   let until = 0;
   for (let f = 30; f < n - 60; f++) {
     let bed = 0;
@@ -71,8 +86,10 @@ export function flattenWords(levels: Uint8Array, stride: number, at: number, l: 
     while (start > f - 25 && high[start] > half) start--;
     while (end < f + 75 && end < n - 1 && high[end] > near) end++;
     until = Math.max(f + 15, end);
-    const { now, later } = hear(start), part = sureness(2.1 * log(now.high.noise) + 2.07 * log(now.mid.noise)
+    const { now, later } = hear(start), drum = sureness(2.1 * log(now.high.noise) + 2.07 * log(now.mid.noise)
       - 1.53 * log(later.high.power / now.high.power) - .88 * log(now.high.power / now.mid.power) + 1.19);
+    // An open hi-hat rings on like an S does, but it keeps time and words don't.
+    const steady = Math.max(0, Math.min(1, (repeats(f) - .72) / .12)), part = Math.max(drum, steady);
     if (part === 1) continue;
     let from = start;
     while (from > start - 12 && from > 0 && high[from] > bed) from--;
