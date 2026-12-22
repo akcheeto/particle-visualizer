@@ -1,5 +1,5 @@
 import { analyzeSpectrum, SPECTRUM_STRIDE as STRIDE } from '../src/spectrum';
-import { dropSyllables } from './claps';
+import { dropSyllables, flattenWords } from './claps';
 import { riserEar, type Sound } from './riser';
 import { pack, type Fresh } from './saved';
 import { HOP, listener, RATE, WAVE_PER_FRAME, WAVE_STEP } from './listen';
@@ -61,6 +61,7 @@ function wholeMix(l: Float32Array, r: Float32Array): Measured {
     if (f % 2500 === 0) self.postMessage(f / frames);
   }
   dropSyllables(claps, l, r);
+  flattenWords(rest, STRIDE, 2, l, r);
   return { spectrum, tune, rest, claps, drumWave };
 }
 

@@ -8,10 +8,13 @@ import { fft, HOP, RATE } from './listen';
 const SIZE = 1024, LATER = .08, ON = .15, APART = 12;
 const bin = (hz: number) => Math.round(hz * SIZE / RATE);
 // The weights were fitted on 1,400 bursts from five songs, against their separated drums and voices.
-const NOISE_MID = .92, NOISE_HIGH = 2.22, LASTS_MID = -.61, LASTS_HIGH = -.64, BASE = 2.26, NOT = -.6, SURELY = .2;
 
-/** Turn down, in place, the claps that are more likely to be the start of a syllable. */
-export function dropSyllables(claps: Float32Array, l: Float32Array, r: Float32Array) {
+const log = (x: number) => Math.log(x + 1e-3);
+/** 0 for a syllable, 1 for a drum, and in between when it is hard to tell. */
+const sureness = (score: number) => { const x = Math.max(0, Math.min(1, (score + .6) / .8)); return x * x * (3 - 2 * x); };
+
+/** Hears a moment of the song, and the same place `LATER`. */
+function hearing(l: Float32Array, r: Float32Array) {
   const transform = fft(SIZE), window = Float32Array.from({ length: SIZE }, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * i / SIZE));
   const re = new Float32Array(SIZE), im = new Float32Array(SIZE);
   /** The power between two bins, and how even it is: 1 for noise, near 0 for a few harmonics. */
@@ -26,21 +29,53 @@ export function dropSyllables(claps: Float32Array, l: Float32Array, r: Float32Ar
     transform(re, im);
     return { mid: range(bin(300), bin(2600)), high: range(bin(3000), bin(10000)) };
   };
-  const log = (x: number) => Math.log(x + 1e-3);
+  return (frame: number) => ({ now: hear(frame * HOP), later: hear(frame * HOP + LATER * RATE) });
+}
+
+/** Turn down, in place, the claps that are more likely to be the start of a syllable. */
+export function dropSyllables(claps: Float32Array, l: Float32Array, r: Float32Array) {
+  const hear = hearing(l, r);
   let last = -APART, part = 1, before = 0;
   for (let f = 0; f < claps.length; f++) {
     const level = claps[f];
     if (level > ON && before <= ON && f - last > APART) {
       last = f;
-      const now = hear(f * HOP), later = hear(f * HOP + LATER * RATE);
-      const sure = NOISE_MID * log(now.mid.noise) + NOISE_HIGH * log(now.high.noise)
-        + LASTS_MID * log(later.mid.power / now.mid.power) + LASTS_HIGH * log(later.high.power / now.high.power) + BASE;
-      const x = Math.max(0, Math.min(1, (sure - NOT) / (SURELY - NOT)));
-      part = x * x * (3 - 2 * x);
+      const { now, later } = hear(f);
+      part = sureness(.92 * log(now.mid.noise) + 2.22 * log(now.high.noise)
+        - .61 * log(later.mid.power / now.mid.power) - .64 * log(later.high.power / now.high.power) + 2.26);
       // The first few frames rise to the threshold before it is passed.
       for (let k = f - 1; k >= 0 && claps[k] > 0 && f - k < 6; k--) claps[k] *= part;
     }
     before = level;
     claps[f] = level * part;
+  }
+}
+
+/**
+ * An S or a T is as bright as a hi-hat, so purple would light up with every
+ * word. Flatten the bursts in the highs that come from a voice, in place, down
+ * to what the highs were doing around them. `stride` and `at` say where the
+ * levels sit in `levels`.
+ */
+export function flattenWords(levels: Uint8Array, stride: number, at: number, l: Float32Array, r: Float32Array) {
+  const hear = hearing(l, r), n = Math.floor(levels.length / stride);
+  const high = Float32Array.from({ length: n }, (_, f) => levels[f * stride + at]);
+  let until = 0;
+  for (let f = 30; f < n - 60; f++) {
+    let bed = 0;
+    for (let j = f - 25; j < f - 3; j++) bed += high[j] / 22;
+    if (f - until <= 0 || high[f] < 1.5 * bed + 12 || high[f] < high[f + 1]) continue;
+    // From halfway up to where it is back down, 300 ms at most.
+    const half = (bed + high[f]) / 2, near = 1.15 * bed + 4;
+    let start = f, end = f;
+    while (start > f - 25 && high[start] > half) start--;
+    while (end < f + 75 && end < n - 1 && high[end] > near) end++;
+    until = Math.max(f + 15, end);
+    const { now, later } = hear(start), part = sureness(2.1 * log(now.high.noise) + 2.07 * log(now.mid.noise)
+      - 1.53 * log(later.high.power / now.high.power) - .88 * log(now.high.power / now.mid.power) + 1.19);
+    if (part === 1) continue;
+    let from = start;
+    while (from > start - 12 && from > 0 && high[from] > bed) from--;
+    for (let j = from; j <= until; j++) if (high[j] > bed) levels[j * stride + at] = bed + (high[j] - bed) * part;
   }
 }
