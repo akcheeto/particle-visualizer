@@ -365,6 +365,15 @@ try {
     let most = 0, moved = 0; for (const [k, v] of light()) { most = Math.max(most, Math.abs(v[0] - was.get(k)[0]), Math.abs(v[1] - was.get(k)[1])); moved += Math.abs(f.out[k * BEAD_FLOATS] - from[k * BEAD_FLOATS]) > .001; }
     assert.ok(most < .05 && f.shown === lit, 'paused, every grain keeps its light: ' + most);
     assert.ok(moved > f.visible / 2, 'and still drifts');
+    // The whole picture glides to a stop. Past that, each grain stays near where it was, so the shapes hold.
+    const mid = list => list.sort((p, q) => p - q)[list.length >> 1];
+    for (const b of [0, 1, 2]) {
+      const of = Array.from({ length: f.visible }, (_, k) => k * BEAD_FLOATS).filter(o => Math.round(f.out[o + 4]) === b);
+      const glide = mid(of.map(o => f.out[o] - from[o]));
+      const off = of.map(o => Math.hypot((f.out[o] - from[o] - glide) * f.width, f.out[o + 1] - from[o + 1])).sort((p, q) => p - q), far = off[Math.floor(.9 * off.length)];
+      if (process.env.SHOW) console.log('band', b, 'glide', glide * f.width, 'moved, median', mid(off), '90%', far);
+      assert.ok(far < .05, 'paused, the shapes hold: ' + far);
+    }
     let jump = 0; for (let k = 0; k < 60; k++) {
       const a = light(), at = f.out.slice(); f.step(dt, 0, pulse(.3, bars), still);
       // A grain that left one side and came in at the other moves anyway, paused or not.

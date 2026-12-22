@@ -19,7 +19,7 @@ export interface Feel {
   keep?: number;
   /** How hard the grains a kick gathered push apart when it lets go. 0 not at all, 1 is normal. */
   burst?: number;
-  /** A pause keeps the picture: every grain stays as bright as it was and drifts on. Without it they all even out to one dim level. */
+  /** A pause keeps the picture: every grain stays as bright as it was and sways around where it was. Without it they all even out to one dim level. */
   still?: boolean;
   /** How many grains there are, against the number `reset` was given. Up to MOST. */
   amount?: number;
@@ -108,6 +108,9 @@ function gradientNoise(seed: number) {
 /** Where the lane's soft walls sit for a spread setting. */
 export const wallAt = (spread: number) => Math.max(.2, Math.min(1.2, .2 + .62 * spread));
 
+// How firmly a paused grain is drawn back to where it was.
+const STAY = 400;
+
 export function beadField(seed: number) {
   const rand = lcg(seed * 7919 + 1907);
   const redRand = lcg(seed * 4099 + 71);   // of its own, so the other colours never change where red comes in
@@ -138,6 +141,8 @@ export function beadField(seed: number) {
   // Where in the sound each grain took its light from when the music paused, and
   // how much of a kick it was. `live` is how far it has gone back to its own place since.
   const lightAt = new Float32Array(MAX_BEADS), heldAt = new Float32Array(MAX_BEADS);
+  // And where it was, which it sways around until the music plays again.
+  const homeX = new Float32Array(MAX_BEADS), homeY = new Float32Array(MAX_BEADS);
   let live = 1, shown = 0, paused = false;
   let visible = 0;
   const density = [-1, -1, -1];
@@ -381,13 +386,14 @@ export function beadField(seed: number) {
       }
     }
   }
-  /** Keep the light of what is on screen from the moment of a pause, and give it back over a moment on play. */
+  /** Keep the light and the place of what is on screen from the moment of a pause, and give it back over a moment on play. */
   function keepLight(still: boolean, playing: boolean, dt: number) {
     if (still && !playing && shown > 0) {
       if (!paused) for (let i = 0; i < MAX_BEADS; i++) {
         const own = soundAt(i);
         lightAt[i] = live < 1 ? lightAt[i] + (own - lightAt[i]) * live : own;
         heldAt[i] = live < 1 ? heldAt[i] + (held[i] - heldAt[i]) * live : held[i];
+        homeX[i] = x[i]; homeY[i] = y[i];
       }
       paused = true; live = 0;
     } else { paused = false; if (live < 1) live = still ? Math.min(1, live + dt / .4) : 1; }
@@ -486,6 +492,7 @@ export function beadField(seed: number) {
     else if (front !== Infinity) { front -= SWEEP * width * dt; if (front < -MARGIN) { front = Infinity; standing = 0; } }
     gather = slam > gather ? slam : ease(gather, slam, .03);
     letting *= Math.exp(-dt / .12);
+    if (paused) letting = grasp = 0;   // a pause isn't a kick letting go
     if (shape > grasp) grasp = shape;
     if (grasp > .1 && shape < .8 * grasp) { letting = Math.max(letting, grasp); grasp = 0; }
     for (let b = 0; b < 3; b++) { const now = lane.now[b] * m; alive[b] = ease(alive[b], now, now > alive[b] ? .05 : .3); }
@@ -505,7 +512,7 @@ export function beadField(seed: number) {
     }
     // Ride the belt to where the lane data was measured before anything
     // else. A kick's cycles can be narrower than one frame of scrolling.
-    for (let k = 0; k < visible; k++) { const i = order[k]; x[i] -= band[i] === 2 ? scroll * GLIDE : scroll; }
+    for (let k = 0; k < visible; k++) { const i = order[k]; const by = band[i] === 2 ? scroll * GLIDE : scroll; x[i] -= by; homeX[i] -= by; }
     // The color of purple spreads from the middle of the screen, over the
     // moving grains. Every clap sets off a ring that shoves those it passes outward.
     middle = width / 2; head = lane.playhead ?? .5;
@@ -619,7 +626,7 @@ export function beadField(seed: number) {
 
     const steps = Math.max(1, Math.ceil(dt * SUBSTEPS_HZ));
     const h = dt / steps, belt = scroll / dt;
-    const span = width + 2 * MARGIN, centre = width * (lane.playhead ?? .5), crush = 1 + 1.6 * gather, loose = 1 - .8 * keep;
+    const span = width + 2 * MARGIN, centre = width * (lane.playhead ?? .5), stay = 1 - live, crush = 1 + 1.6 * gather, loose = 1 - .8 * keep;
     const move = (i: number) => {
       const b = band[i];
       let px = x[i], py = y[i], ux = vx[i], uy = vy[i], dragX = 0, dragY = 0, hold = 0;
@@ -676,6 +683,9 @@ export function beadField(seed: number) {
         ay += boostY * a * (.5 * dy * inv + .85 * eddyY[i]);
       }
 
+      // Paused with `still`, the currents rock a grain around where it was and don't carry it off.
+      if (stay > 0) { ax += STAY * stay * (homeX[i] - px); ay += STAY * stay * (homeY[i] - py); dragX += 2 * stay * Math.sqrt(STAY); dragY += 2 * stay * Math.sqrt(STAY); }
+
       // Paused, the mouse parts the grains around it like a hand in water,
       // and drags a little of the water along with it.
       if (idle > 0 && pokeX === pokeX) {
@@ -703,6 +713,7 @@ export function beadField(seed: number) {
         px += px < 0 ? span : -span;
         py = (2 * (b ? rand() : redRand()) - 1) * wall * border[i] * .94;
         ux = uy = grip[i] = held[i] = 0;
+        homeX[i] = px; homeY[i] = py;
       }
       x[i] = px; y[i] = py; vx[i] = ux; vy[i] = uy;
     };
