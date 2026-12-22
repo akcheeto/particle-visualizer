@@ -9,7 +9,7 @@
 // stopped and started again. What other programs put in a file is kept.
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -31,11 +31,13 @@ if (!existsSync(bundled)) {
 const { kicksIn, outdated, VERSIONS } = await import(pathToFileURL(bundled));
 const measure = job => new Promise(resolve => { heard.push(resolve); globalThis.self.onmessage({ data: job }); });
 
-function decode(file) {
+async function decode(file) {
+  // ffmpeg looks at what comes after a WAV's sound first, and refuses the file
+  // if it is broken there. Read from a pipe, it never gets to that.
+  const from = await open(file), start = (await from.read(Buffer.alloc(4), 0, 4, 0)).buffer.toString('latin1');
+  await from.close();
+  const piped = start === 'RIFF';
   return new Promise((resolve, reject) => {
-    // ffmpeg looks at what comes after a WAV's sound first, and refuses the file
-    // if it is broken there. Read from a pipe, it never gets to that.
-    const piped = /\.wav$/i.test(file);
     const ff = spawn('ffmpeg', ['-v', 'error', '-i', piped ? 'pipe:0' : file, '-map', '0:a:0', '-t', String(LONGEST + 1), '-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-'], { stdio: [piped ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     if (piped) pipeline(createReadStream(file), ff.stdin).catch(() => {});   // ffmpeg may stop before the end
     const blocks = [];
