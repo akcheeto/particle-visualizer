@@ -1,6 +1,7 @@
 // Turns a live stereo mix into the same measurements the visualizer takes from
 // separated stems. Everything looks only at sound that has already arrived.
 import { bandMeter, biquad, clapTracker, pitchByte, yin, PITCH_LOW, SPECTRUM_HZ } from '../src/spectrum';
+import { neuralKicks, type KickModel } from './neural-kick';
 
 export const RATE = 48000;
 export const HOP = RATE / SPECTRUM_HZ;         // samples per frame
@@ -142,7 +143,8 @@ function punchTracker() {
       gritEnergy += g * g;
       const c = click1(x); clickEnergy += c * c;
     },
-    read() {
+    /** `told`, when given, says whether a kick starts now, in place of this tracker's own judgement. */
+    read(told?: boolean) {
       const now = Math.sqrt(energy / (2 * HOP)), grit = Math.sqrt(gritEnergy / HOP);
       const click = Math.sqrt(clickEnergy / HOP);
       energy = gritEnergy = clickEnergy = 0;
@@ -188,7 +190,7 @@ function punchTracker() {
       // so each kick keeps its place and its width.
       // A climb is counted once, as it starts.
       if (heard && n - triggers[(nTriggers + triggers.length - 1) % triggers.length] > GAP) { climbed[nTriggers % triggers.length] = rise; triggers[nTriggers++ % triggers.length] = n; }
-      const hit = heard && (!(period > 0) || onTheBeat());
+      const hit = told ?? (heard && (!(period > 0) || onTheBeat()));
       // Within a kick the low end keeps climbing. The next hit of a roll comes
       // only after it has fallen back.
       fell = age > 2 ? Math.min(fell, now) : now;
@@ -206,6 +208,8 @@ function punchTracker() {
 export function listener() {
   const meter = bandMeter(RATE), sums = new Float32Array(5);
   const punch = punchTracker(), claps = clapTracker();
+  // With a kick model loaded, it decides where kicks start; the rest stays as it was.
+  let neural: ReturnType<typeof neuralKicks> | null = null, told = false, late = 0;
   // A clap also climbs out of a gap, but little of it is low. Hold each kick
   // back for a few frames to see which it is.
   let sinceHit = 1000, body = 0, snap = 0, real = false, lowPeak = 0, lowLoud = 1;
@@ -242,6 +246,7 @@ export function listener() {
       const a = x[at + 2 * i] * gain, b = x[at + 2 * i + 1] * gain, mono = (a + b) * .5;
       left[SIZE - HOP + i] = a; right[SIZE - HOP + i] = b;
       meter.add(mono); punch.add(mono);
+      if (neural?.add(mono)) told = true;
       low += loCut * (mono - low); wave += loCut * (low - wave);
       shape[Math.floor(i / WAVE_STEP)] += wave / WAVE_STEP;
       const y = hp2(hp1(lp2(lp1(mono))));
@@ -249,7 +254,8 @@ export function listener() {
     }
     meter.read(sums);
     const bands = [0, 1, 2, 4].map(b => Math.min(255, 255 * Math.sqrt(sums[b] / HOP)));
-    const share = split(), kick = punch.read();
+    const share = split(), kick = punch.read(neural ? told : undefined);
+    told = false;
     if (frame % 4 === 0) {
       pitches = [pitches[1], pitches[2], yin(tune, 0, pitchSize, slow, unlike)];
       const [p, q, r] = pitches;
@@ -257,7 +263,8 @@ export function listener() {
     }
     let hit = 0;
     lowLoud = Math.max(bands[0], lowLoud * .9985);
-    if (kick.hit) { sinceHit = body = snap = lowPeak = 0; real = false; }
+    if (kick.hit && neural) { sinceHit = SURE + 1; real = true; hit = late + 1; }
+    else if (kick.hit) { sinceHit = body = snap = lowPeak = 0; real = false; }
     else if (++sinceHit <= SURE) {
       lowPeak = Math.max(lowPeak, bands[0]);
       body += bands[0]; snap += bands[1] * share.hitMid + bands[2] * share.hitHigh;
@@ -320,5 +327,13 @@ export function listener() {
       steady: Math.sqrt(Math.max(0, 1 - hitMid / (mid + 1e-12))) };
   }
 
-  return { push, get gain() { return gain; } };
+  /** Use a kick model from now on, or the tracker's own judgement again with null. */
+  function useModel(model: KickModel | null) {
+    neural = model ? neuralKicks(model, RATE) : null;
+    // The model knows a kick a little after it starts: about lateMs, plus up to one 10 ms step.
+    late = model ? Math.round((model.lateMs + 5) * SPECTRUM_HZ / 1000) : 0;
+    told = false;
+  }
+
+  return { push, useModel, get gain() { return gain; } };
 }

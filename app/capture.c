@@ -15,6 +15,7 @@
 //   GET /file?path=P     one music file anywhere, such as on a DJ USB stick
 //   GET /open-crate      show the folder
 //   GET, POST /settings  the page's settings, kept in Settings.json next to this program
+//   GET /kick-model      KickModel.bin next to this program, if it is there (for Neural kicks)
 //   GET /versions        JSON: the builds saved in the Versions folder, for A/B tests
 //   GET /v/ID            one of those builds' pages
 //   GET /alive           held open by the page; the program exits after it closes
@@ -37,6 +38,7 @@
 #include <propsys.h>
 #include <propvarutil.h>
 #include <process.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -196,6 +198,25 @@ static int is_ours(DWORD pid) {
   return ours;
 }
 
+// This program's own sound (its page plays through WebView2's processes, which
+// it started) is not a source to listen to.
+static int started_by_us(DWORD pid) {
+  DWORD me = GetCurrentProcessId(), at = pid;
+  if (pid == me) return 1;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return 0;
+  int ours = 0;
+  for (int depth = 0; depth < 4 && !ours; depth++) {
+    PROCESSENTRY32W e = { .dwSize = sizeof e }; DWORD parent = 0;
+    for (BOOL more = Process32FirstW(snap, &e); more; more = Process32NextW(snap, &e))
+      if (e.th32ProcessID == at) { parent = e.th32ParentProcessID; break; }
+    if (!parent || parent == at) break;
+    ours = parent == me; at = parent;
+  }
+  CloseHandle(snap);
+  return ours;
+}
+
 static void list_programs(Text *out, IMMDeviceEnumerator *list) {
   IMMDeviceCollection *devices; UINT count = 0; int first = 1;
   if (FAILED(IMMDeviceEnumerator_EnumAudioEndpoints(list, eRender, DEVICE_STATE_ACTIVE, &devices))) return;
@@ -222,7 +243,8 @@ static void list_programs(Text *out, IMMDeviceEnumerator *list) {
             meter->lpVtbl->Release(meter);
           }
           if (pid && state != AudioSessionStateExpired && IAudioSessionControl2_IsSystemSoundsSession(session) != S_OK
-              && program_name(pid, name, 256, file, 256) && !(!_wcsicmp(file, L"msedge.exe") && is_ours(pid))) {
+              && program_name(pid, name, 256, file, 256) && !started_by_us(pid)
+              && !((!_wcsicmp(file, L"msedge.exe") || !_wcsicmp(file, L"msedgewebview2.exe")) && is_ours(pid))) {
             puts_(out, first ? "{\"name\":" : ",{\"name\":"); first = 0;
             put_string(out, name);
             puts_(out, ",\"file\":"); put_string(out, file);
@@ -889,6 +911,14 @@ static void versions(SOCKET s) {
   else reply(s, "200 OK", "application/json", "[]", 2);
   free(text);
 }
+// An optional kick model for live sound. It is not part of the program.
+static void kick_model(SOCKET s) {
+  wchar_t path[MAX_PATH]; int n = 0;
+  char *bytes = settings_path(path, L"KickModel.bin") ? read_whole(path, &n) : NULL;
+  if (bytes) reply(s, "200 OK", "application/octet-stream", bytes, n);
+  else reply(s, "404 Not Found", "text/plain", "None", 4);
+  free(bytes);
+}
 static void version(SOCKET s, const char *id) {
   wchar_t name[96], path[MAX_PATH]; int n = 0, len = (int)strlen(id);
   if (!len || len > 64) { reply(s, "404 Not Found", "text/plain", "Not found", 9); return; }
@@ -981,6 +1011,15 @@ static void save_crate_song(SOCKET s, const char *from, char *body, int got, lon
   else { DeleteFileW(part); reply(s, "200 OK", "text/plain", "Already there", 13); }
 }
 
+// A build may add private routes of its own: tools/build-app.mjs compiles with
+// PV_EXTRAS naming a C file (from the gitignored private/ folder) that defines
+//   static int extra_get(SOCKET s, const char *path)
+//   static int extra_post(SOCKET s, char *where, char *body, int got, long long want)
+// each returning 1 if it answered the request. It sees this file's helpers.
+#ifdef PV_EXTRAS
+#include PV_EXTRAS
+#endif
+
 static unsigned __stdcall serve(void *arg) {
   SOCKET s = (SOCKET)(UINT_PTR)arg;
   char request[8192], host[64]; int size = 0;
@@ -1001,13 +1040,27 @@ static unsigned __stdcall serve(void *arg) {
   int got = (int)(request + size - body);
   body[-1] = 0;   // the checks below look at the headers only
   int post = !strncmp(request, "POST /settings ", 15), adding = !strncmp(request, "POST /crate/", 12);
+#ifdef PV_EXTRAS
+  int extra = !post && !adding && !strncmp(request, "POST /", 6);
+#else
+  int extra = 0;
+#endif
   // Only this program's own page may save.
-  if ((post || adding) && !strstr(request, "\r\nSec-Fetch-Site: same-origin")) post = adding = 0;
-  if ((!post && !adding && strncmp(request, "GET /", 5)) || !strstr(request, host) || strstr(request, "\r\nSec-Fetch-Site: cross-site")
+  if ((post || adding || extra) && !strstr(request, "\r\nSec-Fetch-Site: same-origin")) post = adding = extra = 0;
+  if ((!post && !adding && !extra && strncmp(request, "GET /", 5)) || !strstr(request, host) || strstr(request, "\r\nSec-Fetch-Site: cross-site")
       || strstr(request, "\r\nSec-Fetch-Site: same-site")) {
     reply(s, "403 Forbidden", "text/plain", "Forbidden", 9);
     goto close;
   }
+#ifdef PV_EXTRAS
+  if (extra) {
+    char *where = request + 6;
+    where[strcspn(where, " ")] = 0;
+    const char *length = strstr(where + strlen(where) + 1, "\r\nContent-Length: ");
+    if (!extra_post(s, where, body, got, length ? _atoi64(length + 18) : 0)) reply(s, "404 Not Found", "text/plain", "Not found", 9);
+    goto close;
+  }
+#endif
   if (adding) {
     char *where = request + 12;
     where[strcspn(where, " ")] = 0;
@@ -1034,6 +1087,7 @@ static unsigned __stdcall serve(void *arg) {
   if (!strcmp(path, "/")) page(s);
   else if (!strcmp(path, "/settings")) load_settings(s);
   else if (!strcmp(path, "/versions")) versions(s);
+  else if (!strcmp(path, "/kick-model")) kick_model(s);
   else if (!strncmp(path, "/v/", 3)) version(s, path + 3);
   else if (!strcmp(path, "/sources")) sources(s);
   else if (!strncmp(path, "/audio?pid=", 11)) record(s, strtoul(path + 11, NULL, 10), -1);
@@ -1051,7 +1105,11 @@ static unsigned __stdcall serve(void *arg) {
     InterlockedIncrement(&windows_open); InterlockedExchange(&window_seen, 1);
     if (stream_head(s)) while (!hung_up(s, 1000)) {}
     InterlockedDecrement(&windows_open);
-  } else reply(s, "404 Not Found", "text/plain", "Not found", 9);
+  }
+#ifdef PV_EXTRAS
+  else if (extra_get(s, path)) {}
+#endif
+  else reply(s, "404 Not Found", "text/plain", "Not found", 9);
   CoUninitialize();
 close:
   shutdown(s, SD_SEND);

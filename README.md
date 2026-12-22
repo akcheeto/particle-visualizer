@@ -33,6 +33,11 @@ The visualizer also plays songs of its own:
 
 F11 toggles full screen and F2 hides the controls.
 
+**Neural kicks** (Settings, live sound only) lets a small learned model decide
+where each kick starts, in place of the hand-made detector, so the two can be
+compared. The model is not part of this repository: the button appears when a
+`KickModel.bin` sits next to the program (format in `app/neural-kick.ts`).
+
 ## Layout
 
 - `app/` the program: `capture.c` (process loopback capture and the local
