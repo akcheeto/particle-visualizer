@@ -5,6 +5,10 @@ on:
   pull_request:
   push:
     tags: ['v*']
+# GitHub has few Macs to lend. Only the newest build of a branch waits for one.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: write
 jobs:
