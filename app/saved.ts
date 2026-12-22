@@ -157,10 +157,10 @@ function open(data: ArrayBuffer) {
   return { frames: at.getUint32(8, true), seconds: at.getUint32(12, true) / 1000, sections: found };
 }
 
-/** Which sections of a file have to be made again: all of them when there is no file, or none that can be read. */
+/** Which sections of a file have to be made again: all of them when there is no file, or none that can be read. Newer ones than this program makes are left as they are. */
 export function outdated(file: ArrayBuffer | null): Name[] {
   const had = file && open(file);
-  return NAMES.filter(name => had?.sections.get(name)?.version !== VERSIONS[name]);
+  return NAMES.filter(name => (had?.sections.get(name)?.version ?? 0) < VERSIONS[name]);
 }
 
 /** The kicks a file has that were found in the drums alone. Null if it has none. */

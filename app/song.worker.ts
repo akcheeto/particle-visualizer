@@ -1,7 +1,7 @@
 import { analyzeSpectrum, SPECTRUM_STRIDE as STRIDE } from '../src/spectrum';
 import { dropSyllables, flattenWords } from './claps';
 import { riserEar, type Sound } from './riser';
-import { pack, type Fresh } from './saved';
+import { pack, type Fresh, type Kicks } from './saved';
 import { HOP, listener, RATE, WAVE_PER_FRAME, WAVE_STEP } from './listen';
 
 // Measures a whole song before it plays, so the lane can show what is coming.
@@ -10,7 +10,7 @@ export type Job = { l: Float32Array; r: Float32Array; stem: string | null };
 /** Listen for what build-ups are found from in a whole song. findBuilds does the rest. */
 export type RiserJob = { l: Float32Array; r: Float32Array; rising: true };
 /** Make the file that saves what was measured. */
-export type PackJob = { fresh: Fresh; hash: string; old: ArrayBuffer | null };
+export type PackJob = { fresh: Fresh; hash: string; old: ArrayBuffer | null; kicks?: Kicks | null };
 export type Measured = { spectrum: Uint8Array; tune?: Uint8Array; rest?: Uint8Array; claps?: Float32Array; drumWave?: Int16Array };
 
 /** The kick's own waveform, taken the way the editor takes it. */
@@ -79,7 +79,7 @@ function rising({ l, r }: RiserJob): Sound[] {
 self.onmessage = ({ data }: MessageEvent<Job | RiserJob | PackJob>) => {
   if ('rising' in data) { self.postMessage(rising(data)); return; }
   if ('fresh' in data) {
-    pack(data.fresh, data.hash, data.old).then(file => self.postMessage(file, { transfer: [file] }), err => setTimeout(() => { throw err; }));
+    pack(data.fresh, data.hash, data.old, data.kicks).then(file => self.postMessage(file, { transfer: [file] }), err => setTimeout(() => { throw err; }));
     return;
   }
   const { l, r, stem } = data;

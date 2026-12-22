@@ -2,7 +2,9 @@
 // so that it opens at once. Needs Node 22 and ffmpeg.
 //   node tools/encode.mjs LIST OUT [--part K/N]
 // LIST has a song a line: the hash of its sound (songHash in
-// app/mac/songs.swift), a tab, and its file. OUT gets HASH[0..2]/HASH.pvis for
+// app/mac/songs.swift), a tab, and its file. After another tab it may have a
+// .pvis file with kicks found in the song's drums alone (KICK in app/saved.ts),
+// which then take the place of those heard in the finished song. OUT gets HASH[0..2]/HASH.pvis for
 // each. A song that is there already and up to date is left alone, so it can be
 // stopped and started again. What other programs put in a file is kept.
 import { spawn } from 'node:child_process';
@@ -25,7 +27,7 @@ if (!existsSync(bundled)) {
   const { build } = await import('esbuild');
   await build({ entryPoints: [join(here, 'encoder.ts')], bundle: true, outfile: bundled, format: 'esm', platform: 'node' });
 }
-const { outdated, VERSIONS } = await import(pathToFileURL(bundled));
+const { kicksIn, outdated, VERSIONS } = await import(pathToFileURL(bundled));
 const measure = job => new Promise(resolve => { heard.push(resolve); globalThis.self.onmessage({ data: job }); });
 
 function decode(file) {
@@ -46,19 +48,29 @@ function decode(file) {
   });
 }
 
+const bytes = file => readFile(file).then(b => b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
+/** The kicks to put in. Files made before 2026-12-22 have their version at byte 24. */
+async function drumKicks(file) {
+  const data = await bytes(file), kicks = await kicksIn(data);
+  if (!kicks) throw Error('no kicks in ' + file);
+  return { ...kicks, version: kicks.version || new DataView(data).getUint16(24, true) };
+}
+
 const songs = (await readFile(list, 'utf8')).split('\n').filter(Boolean).map(line => line.split('\t'));
-const mine = [...new Map(songs)].filter((_, i) => i % parts === part);
+const mine = [...new Map(songs.map(song => [song[0], song])).values()].filter((_, i) => i % parts === part);
 let made = 0, there = 0, failed = 0;
-for (const [hash, file] of mine) {
+for (const [hash, file, drums] of mine) {
   const to = join(out, hash.slice(0, 2), hash + '.pvis');
   try {
-    const old = await readFile(to).then(b => b.buffer.slice(b.byteOffset, b.byteOffset + b.length), () => null);
-    if (old && !outdated(old).length) { there++; continue; }
+    const old = await bytes(to).catch(() => null), kicks = drums ? await drumKicks(drums) : null;
+    const newer = kicks && ((old && await kicksIn(old))?.version ?? 0) < kicks.version;
+    if (old && !outdated(old).length && !newer) { there++; continue; }
     const { l, r, seconds } = await decode(file);
     if (seconds > LONGEST) throw Error('longer than 20 minutes');
+    if (newer && Math.abs(kicks.levels.length / 250 - seconds) > 1) throw Error('the kicks are from another version of the song');
     const sounds = await measure({ l, r, rising: true }), m = await measure({ l, r, stem: null });
     const fresh = { heard: { spectrum: { drums: m.spectrum, bass: new Uint8Array(0), vocals: m.tune, other: m.rest }, drumWave: m.drumWave, claps: m.claps }, sounds, seconds };
-    const packed = Buffer.from(await measure({ fresh, hash, old }));
+    const packed = Buffer.from(await measure({ fresh, hash, old, kicks: newer ? kicks : null }));
     await mkdir(dirname(to), { recursive: true });
     await writeFile(to + '.part', packed);
     await rename(to + '.part', to);
