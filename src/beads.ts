@@ -513,8 +513,11 @@ export function beadField(seed: number) {
     }
     // A higher note swings the blue path wider.
     const reach = [0, Math.min(.9, wall) * (.42 + voice * .26 * pitch), .55 * Math.min(1, wall)];
-    for (let k = 0; k < visible; k++) {
-      const i = order[k], b = band[i], px = x[i], py = y[i];
+    // This and `move` are functions of their own, not one long loop, for Safari.
+    // It drops its fast version of a whole function when a rare branch of it
+    // first runs, and in one as long as this it took 11 seconds to recover.
+    const attend = (i: number) => {
+      const b = band[i], px = x[i], py = y[i];
       const t = Math.max(0, Math.min(2046.999, (b === 2 ? heardAt(Math.abs(px - middle)) * width : px) * texels + 1 + fraction));
       const t0 = Math.floor(t), tf = t - t0, at = t0 * 4, o = STRIP_ROW + at;
       const read = (n: number) => (strip[n] * (1 - tf) + strip[n + 4] * tf) / 255;
@@ -559,7 +562,7 @@ export function beadField(seed: number) {
       tug[i] = force; inward[i] = drawn; top[i] = roof * (keep > .5 ? 1 : .25 + .95 * depth[i]);
 
       // The fluid and the crowd, sampled where the grain is.
-      if (!flowing && !pushing) continue;
+      if (!flowing && !pushing) return;
       const gx = Math.max(0, Math.min(maxColumn, (px + MARGIN) / CELL));
       const gy = Math.max(0, Math.min(maxRow, (py + 1) / CELL));
       const cx = Math.floor(gx), cy = Math.floor(gy), fx = gx - cx, fy = gy - cy;
@@ -586,13 +589,14 @@ export function beadField(seed: number) {
         shoveX[i] = flow[c00 + g] * w00 + flow[c10 + g] * w10 + flow[c01 + g] * w01 + flow[c11 + g] * w11 + pushedX[i];
         shoveY[i] = flow[c00 + g + 1] * w00 + flow[c10 + g + 1] * w10 + flow[c01 + g + 1] * w01 + flow[c11 + g + 1] * w11 + pushedY[i];
       }
-    }
+    };
+    for (let k = 0; k < visible; k++) attend(order[k]);
 
     const steps = Math.max(1, Math.ceil(dt * SUBSTEPS_HZ));
     const h = dt / steps, belt = scroll / dt;
     const span = width + 2 * MARGIN, centre = width * (lane.playhead ?? .5), crush = 1 + 1.6 * gather, loose = 1 - .8 * keep;
-    for (let s = 0; s < steps; s++) for (let n = 0; n < visible; n++) {
-      const i = order[n], b = band[i];
+    const move = (i: number) => {
+      const b = band[i];
       let px = x[i], py = y[i], ux = vx[i], uy = vy[i], dragX = 0, dragY = 0, hold = 0;
       let ax = 0, ay = 0;
       if (b === 0) {
@@ -676,7 +680,8 @@ export function beadField(seed: number) {
         ux = uy = grip[i] = held[i] = 0;
       }
       x[i] = px; y[i] = py; vx[i] = ux; vy[i] = uy;
-    }
+    };
+    for (let s = 0; s < steps; s++) for (let n = 0; n < visible; n++) move(order[n]);
     if (m < 1) for (let k = 0; k < visible; k++) { const i = order[k]; if (band[i]) held[i] *= Math.exp(-dt * idle / .08); }
     pack();
   }
