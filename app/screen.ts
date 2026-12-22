@@ -2,7 +2,7 @@
 import { inkLayer, inkStage } from '../src/ink';
 
 type Lit = Parameters<ReturnType<typeof inkLayer>['draw']>[7];
-interface Grains { out: Float32Array; visible: number; activity: number }
+interface Grains { out: Float32Array; visible: number; shown: number }
 export interface Screen {
   canvas: HTMLCanvasElement;
   /** Start a frame of `w` by `h` pixels. */
@@ -29,7 +29,7 @@ function layered(canvas: HTMLCanvasElement): Screen {
       g.fillRect(0, 0, w, h);
     },
     lane(y, w, h, grains, size, presence, lit, middle, cleared) {
-      ink.draw(w, h, grains.out, grains.visible, size, presence, grains.activity, lit, middle, cleared);
+      ink.draw(w, h, grains.out, grains.visible, size, presence, grains.shown, lit, middle, cleared);
       if (blur.height !== Math.ceil(h / 5)) blur.height = Math.ceil(h / 5);
       g.save();
       g.beginPath(); g.rect(0, y, w, h); g.clip();
@@ -60,7 +60,7 @@ function direct(canvas: HTMLCanvasElement): Screen {
     canvas: ink.canvas,
     clear: ink.clear,
     lane(y, _w, h, grains, size, presence, lit, middle, cleared) {
-      ink.draw(y, h, grains.out, grains.visible, size, presence, grains.activity, lit, middle, cleared);
+      ink.draw(y, h, grains.out, grains.visible, size, presence, grains.shown, lit, middle, cleared);
     },
     rect(x, y, w, h, color) { ink.rect(x, y, w, h, parts(color)); },
   };

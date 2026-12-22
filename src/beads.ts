@@ -19,6 +19,8 @@ export interface Feel {
   keep?: number;
   /** How hard the grains a kick gathered push apart when it lets go. 0 not at all, 1 is normal. */
   burst?: number;
+  /** A pause keeps the picture: every grain stays as bright as it was and drifts on. Without it they all even out to one dim level. */
+  still?: boolean;
   /** How many grains there are, against the number `reset` was given. Up to MOST. */
   amount?: number;
   /** Hold the kicks while the bass plays, and once it stops let them go from the playhead leftward. */
@@ -133,6 +135,10 @@ export function beadField(seed: number) {
   const appearance = new Float32Array(MAX_BEADS * BEAD_FLOATS);
   const out = new Float32Array(MAX_BEADS * BEAD_FLOATS);
   const order = new Uint16Array(MAX_BEADS);
+  // Where in the sound each grain took its light from when the music paused, and
+  // how much of a kick it was. `live` is how far it has gone back to its own place since.
+  const lightAt = new Float32Array(MAX_BEADS), heldAt = new Float32Array(MAX_BEADS);
+  let live = 1, shown = 0, paused = false;
   let visible = 0;
   const density = [-1, -1, -1];
   const bands = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0];
@@ -293,6 +299,7 @@ export function beadField(seed: number) {
     stir.fill(0); blast.fill(0); alive.fill(0);
     music = 1; pokeX = pokeY = NaN; coast = 0;
     rings.length = 0; ringSpeed = lastClap = 0; sinceRing = 1; middle = width / 2;
+    live = 1; shown = 0; paused = false;
     presence = activity = grasp = letting = voice = pitch = 0;
     pack();
   }
@@ -362,12 +369,28 @@ export function beadField(seed: number) {
     }
   }
 
+  const soundAt = (i: number) => band[i] === 2 ? heardAt(Math.hypot(x[i] - middle, y[i])) : x[i] / width;
   function pack() {
     for (let k = 0; k < visible; k++) {
       const i = order[k], o = k * BEAD_FLOATS;
       out[o] = x[i] / width; out[o + 1] = y[i]; out[o + 2] = held[i];
-      out[o + 7] = band[i] === 2 ? heardAt(Math.hypot(x[i] - middle, y[i])) : x[i] / width;
+      out[o + 7] = soundAt(i);
+      if (live < 1) {
+        out[o + 2] = heldAt[i] + (out[o + 2] - heldAt[i]) * live;
+        out[o + 7] = lightAt[i] + (out[o + 7] - lightAt[i]) * live;
+      }
     }
+  }
+  /** Keep the light of what is on screen from the moment of a pause, and give it back over a moment on play. */
+  function keepLight(still: boolean, playing: boolean, dt: number) {
+    if (still && !playing && shown > 0) {
+      if (!paused) for (let i = 0; i < MAX_BEADS; i++) {
+        const own = soundAt(i);
+        lightAt[i] = live < 1 ? lightAt[i] + (own - lightAt[i]) * live : own;
+        heldAt[i] = live < 1 ? heldAt[i] + (held[i] - heldAt[i]) * live : held[i];
+      }
+      paused = true; live = 0;
+    } else { paused = false; if (live < 1) live = still ? Math.min(1, live + dt / .4) : 1; }
   }
 
   // What the sound asks of each grain this frame, worked out once and then
@@ -433,6 +456,7 @@ export function beadField(seed: number) {
       measure();
     }
     select(feel.red, feel.blue, feel.purple);
+    keepLight(!!feel.still, playing, dt);
     if (!count || !(dt > 0)) { pack(); return; }
     // The music lets go of the grains, and takes them back, over a moment
     // rather than at once. Paused, they keep their speed and float off on the
@@ -453,6 +477,7 @@ export function beadField(seed: number) {
     const tall = 1 + .1 * (boostY - 1), height = .78 * tall / 255, calm = 1 - .9 * keep;
     const ease = (from: number, to: number, time: number) => from + (to - from) * (1 - Math.exp(-dt / time));
     activity = ease(activity, playing ? 1 : 0, .115);
+    shown = feel.still ? Math.max(shown, activity) : activity;
     const idle = 1 - m;   // how far the music has let go, which is how much the mouse is felt
     // As a kick lets go of the grains it gathered, they push apart a little.
     const slam = lane.slam * m, shape = formation[0] * m;
@@ -695,6 +720,8 @@ export function beadField(seed: number) {
     /** Eased 0..1: whether this track is sounding at the playhead. Unlit beads stay faintly visible while it is. */
     get presence() { return presence; },
     get activity() { return activity; },
+    /** The same for drawing: with `still`, a pause doesn't take the light away. */
+    get shown() { return shown; },
     reset, step, poke,
   };
 }

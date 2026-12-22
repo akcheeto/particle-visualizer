@@ -715,7 +715,7 @@ function drawDeck(d: Deck, dt: number, y: number, w: number, h: number, scale: n
     const data = shape(lane.read(d.now, wide * lane.bpm / 240, set.clap, set.holdMs, set.length), set, playing);
     if (!deckFill.has(d)) deckFill.set(d, fuller());
     const fill = deckFill.get(d)!(data, d.lane ? riserAt(d.lane.builds, sound.currentTime, d.lane.bar).progress : 0, dt);
-    d.beads.step(dt, playing && !fresh && moved > 0 && moved < .25 && d.span === wide ? moved / wide * d.beads.width : 0, data, filled(set, fill), playing);
+    d.beads.step(dt, playing && !fresh && moved > 0 && moved < .25 && d.span === wide ? moved / wide * d.beads.width : 0, data, { ...filled(set, fill), still: true }, playing);
     d.span = wide;
     paint(d.beads, data, y, w, h, d.beads.presence, set);
     if (lane.first !== null) beatLines(lane.first, lane.beat, d.now - wide / 2, wide, y, w, h, scale, lane.stored ? 0 : LINE_LEAD);

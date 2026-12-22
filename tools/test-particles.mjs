@@ -353,6 +353,27 @@ try {
     pairs++;
   }
   assert.ok(pairs > 200 && agree / pairs < .7, 'neighbouring beads are not locked to one path');
+  // A pause keeps the picture that was on screen, and the grains drift on.
+  {
+    const f = beadField(3), still = { ...feel, still: true }; f.reset(3600, 1280 / 360, wallAt(1));
+    const light = () => { const o = new Map(); for (let k = 0; k < f.visible; k++) o.set(k, [f.out[k * BEAD_FLOATS + 2], f.out[k * BEAD_FLOATS + 7]]); return o; };
+    for (let k = 0; k < 2; k++) f.step(dt, 0, pulse(.3, bars), still, false);
+    assert.ok(f.shown < .01, 'before anything has played there is nothing to keep');
+    for (let k = 0; k < 60; k++) f.step(dt, .01, pulse(.3, bars), still);
+    const was = light(), from = f.out.slice(), lit = f.shown;
+    for (let k = 0; k < 180; k++) f.step(dt, 0, pulse(.3, bars), still, false);
+    let most = 0, moved = 0; for (const [k, v] of light()) { most = Math.max(most, Math.abs(v[0] - was.get(k)[0]), Math.abs(v[1] - was.get(k)[1])); moved += Math.abs(f.out[k * BEAD_FLOATS] - from[k * BEAD_FLOATS]) > .001; }
+    assert.ok(most < .05 && f.shown === lit, 'paused, every grain keeps its light: ' + most);
+    assert.ok(moved > f.visible / 2, 'and still drifts');
+    let jump = 0; for (let k = 0; k < 60; k++) {
+      const a = light(), at = f.out.slice(); f.step(dt, 0, pulse(.3, bars), still);
+      // A grain that left one side and came in at the other moves anyway, paused or not.
+      if (k < 20) for (const [i, v] of light()) if (Math.abs(f.out[i * BEAD_FLOATS] - at[i * BEAD_FLOATS]) < .5) jump = Math.max(jump, Math.abs(v[1] - a.get(i)[1]));
+    }
+    assert.ok(jump < .08, 'played again, the light goes back a little at a time: ' + jump);
+    const blue = Array.from({ length: f.visible }, (_, k) => k).filter(k => Math.round(f.out[k * BEAD_FLOATS + 4]) !== 2);
+    assert.ok(blue.every(k => f.out[k * BEAD_FLOATS] === f.out[k * BEAD_FLOATS + 7]), 'until each grain answers to its own place again');
+  }
   console.log('Particle analysis and motion checks passed.');
 } finally {
   await app.close();
