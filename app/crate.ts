@@ -4,8 +4,9 @@ import { beadField } from '../src/beads';
 import { STEMS, type Clip, type Song, type StemId } from '../src/model';
 import { RATE } from './listen';
 import SongWorker from './song.worker?worker&inline';
-import type { Job, Measured, RiserJob } from './song.worker';
-import type { Build } from './riser';
+import type { Job, Measured, PackJob, RiserJob } from './song.worker';
+import { findBuilds, type Build, type Sound } from './riser';
+import { outdated, unpack, type Fresh } from './saved';
 import { gridOf, hitsOf } from './grid';
 import { storedGrid } from './serato';
 import { SPECTRUM_HZ, SPECTRUM_STRIDE as STRIDE } from '../src/spectrum';
@@ -51,7 +52,7 @@ async function decode(data: ArrayBuffer) {
   const l = sound.getChannelData(0);
   return { l, r: sound.numberOfChannels > 1 ? sound.getChannelData(1) : l, seconds: sound.duration };
 }
-function measure<T extends Measured | Build[] = Measured>(job: Job | RiserJob, signal: AbortSignal, progress: (part: number) => void) {
+function measure<T extends Measured | Sound[] | ArrayBuffer = Measured>(job: Job | RiserJob | PackJob, signal: AbortSignal, progress: (part: number) => void = () => {}) {
   return new Promise<T>((resolve, reject) => {
     const worker = new SongWorker();
     const end = () => { worker.terminate(); signal.removeEventListener('abort', stop); };
@@ -62,36 +63,62 @@ function measure<T extends Measured | Build[] = Measured>(job: Job | RiserJob, s
       else { end(); resolve(data); }
     };
     worker.onerror = e => { end(); reject(Error(e.message)); };
-    worker.postMessage(job, job.l === job.r ? [job.l.buffer] : [job.l.buffer, job.r.buffer]);
+    worker.postMessage(job, 'fresh' in job ? [] : job.l === job.r ? [job.l.buffer] : [job.l.buffer, job.r.buffer]);
   });
 }
 
-/** Everything a lane needs to know about a song, from its stems or from the song itself. */
-async function study(entry: Entry, data: Blob, seconds: number, signal: AbortSignal, progress: (part: number) => void): Promise<Lane> {
+interface Kept { file: ArrayBuffer | null; hash: string | null }
+/** What was saved the last time a song was read, and the hash to save it under. A program that saves nothing gives neither. */
+async function recall(entry: Entry, signal: AbortSignal): Promise<Kept> {
+  if (entry.file || entry.stems) return { file: null, hash: null };
+  const r = await fetch('/visual?' + (entry.url ? entry.url.split('?')[1] : 'song=' + encodeURIComponent(entry.id)), { signal }).catch(() => null);
+  return { file: r?.ok ? await r.arrayBuffer() : null, hash: r?.headers.get('Song-Hash') ?? null };
+}
+/** Read a finished mix from start to end. */
+async function hear(data: Blob, signal: AbortSignal, progress?: (part: number) => void): Promise<Fresh & { heard: Heard; sounds: Sound[] }> {
+  const { l, r, seconds } = await decode(await data.arrayBuffer());
+  signal.throwIfAborted();
+  const again = l.slice(), other = r === l ? again : r.slice();
+  const [m, sounds] = await Promise.all([measure({ l, r, stem: null }, signal, progress), measure<Sound[]>({ l: again, r: other, rising: true }, signal)]);
+  return { heard: { spectrum: { drums: m.spectrum, bass: new Uint8Array(0), vocals: m.tune!, other: m.rest! }, drumWave: m.drumWave!, claps: m.claps }, sounds, seconds };
+}
+async function save(fresh: Fresh, { hash, file }: Kept, signal: AbortSignal) {
+  if (hash) await fetch('/visual?hash=' + hash, { method: 'POST', body: await measure<ArrayBuffer>({ fresh, hash, old: file }, signal) });
+}
+
+/** Everything a lane needs to know about a song, from its stems, from what was saved about it, or from the song itself. */
+async function study(entry: Entry, data: Blob, saved: Promise<Kept>, seconds: number, signal: AbortSignal, progress: (part: number) => void): Promise<Lane> {
   const known = ready.get(entry.id);
   if (known) return known;
-  const { stems } = entry, nothing = new Uint8Array(0);
+  const { stems } = entry;
   // Build-ups are looked for in the finished mix, in bars if the tempo is known.
   const tempo = stems?.serato?.bpm ?? stems?.bpm ?? entry.bpm, bar = tempo > 0 ? 240 / tempo : 1.8;
   const grid = stems ? stems.serato?.anchors[0] ?? { b: 0, t: stems.firstBeat ?? 0 } : null;
-  const building = data.arrayBuffer().then(decode).then(({ l, r }) =>
-    measure<Build[]>({ l, r, bar, first: grid && ((grid.t - grid.b * bar / 4) % bar + bar) % bar }, signal, () => {})).catch(() => []);
-  let heard: Heard;
+  const rises = (sounds: Sound[]) => findBuilds(sounds, bar, grid ? ((grid.t - grid.b * bar / 4) % bar + bar) % bar : 0, !!grid);
+  let heard: Heard, builds: Build[];
   if (stems) {
+    const building = data.arrayBuffer().then(decode).then(({ l, r }) => measure<Sound[]>({ l, r, rising: true }, signal)).then(rises).catch(() => []);
     let done = 0;
     const parts = await Promise.all(STEMS.map(async stem => {
       const sound = await decode(await (await get('/stem/' + stem + '/' + encodeURIComponent(entry.id), signal)).arrayBuffer());
-      const part = await measure({ l: sound.l, r: sound.r, stem }, signal, () => {});
+      const part = await measure({ l: sound.l, r: sound.r, stem }, signal);
       progress(++done / STEMS.length);
       return part;
     }));
     heard = { spectrum: Object.fromEntries(STEMS.map((s, i) => [s, parts[i].spectrum])) as Record<StemId, Uint8Array>,
       drumWave: parts[STEMS.indexOf('drums')].drumWave! };
+    builds = await building;
   } else {
-    const { l, r } = await decode(await data.arrayBuffer());
-    signal.throwIfAborted();
-    const m = await measure({ l, r, stem: null }, signal, progress);
-    heard = { spectrum: { drums: m.spectrum, bass: nothing, vocals: m.tune!, other: m.rest! }, drumWave: m.drumWave!, claps: m.claps };
+    const kept = await saved, old = kept.file && await unpack(kept.file);
+    const now = old ?? await hear(data, signal, progress);
+    heard = now.heard; builds = rises(now.sounds);
+    // Save a song read for the first time. One saved by an older version shows as
+    // it is, and is read again meanwhile, for the next time.
+    const late = new AbortController().signal;
+    void (async () => {
+      if (!old) await save(now, kept, late);
+      else if (kept.hash && outdated(kept.file).length) await save(await hear(data, late), kept, late);
+    })().catch(() => {});
   }
   // The lane code thinks in beats. Beat zero may sit anywhere, so a song with no known grid works too.
   const bpm = stems?.serato?.bpm ?? stems?.bpm ?? 120;
@@ -100,7 +127,7 @@ async function study(entry: Entry, data: Blob, seconds: number, signal: AbortSig
   const song = { bpm, beats: 1e6, firstBeat: first } as Song;
   const clip: Clip = { song: 0, start: 0, inBeat: -first * bpm / 60, len: seconds * bpm / 60,
     lanes: {}, loops: [], echoBeats: 1, bpm, grid: [{ b: 0, t: first }] };
-  const lane = { read: laneData(clip, song, heard), bpm, first: stems ? first : null, beat: 60 / bpm, bar, builds: await building, stored: !!stems?.serato };
+  const lane = { read: laneData(clip, song, heard), bpm, first: stems ? first : null, beat: 60 / bpm, bar, builds, stored: !!stems?.serato };
   // With no grid of its own, a song gets one from its kicks, for the bar lines.
   // A song's own Serato beatgrid comes first: it is the grid it was beatmatched with.
   const own = stems ? null : storedGrid(new Uint8Array(await data.arrayBuffer()));
@@ -142,6 +169,7 @@ export function deck(seed: number) {
       const { signal } = job = new AbortController();
       self.entry = entry; self.loading = 0; self.trouble = '';
       try {
+        const saved = recall(entry, signal).catch(() => ({ file: null, hash: null }));
         const data: Blob = entry.file ?? await (await get(entry.url ?? '/song/' + encodeURIComponent(entry.id), signal)).blob();
         signal.throwIfAborted();
         sound.src = url = URL.createObjectURL(data);
@@ -151,7 +179,7 @@ export function deck(seed: number) {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         });
         if (!(sound.duration <= LONGEST)) throw Error('This file is longer than 20 minutes. Play it in another app and pick that app as the source.');
-        const lane = await study(entry, data, sound.duration, signal, part => { if (!signal.aborted) self.loading = part; });
+        const lane = await study(entry, data, saved, sound.duration, signal, part => { if (!signal.aborted) self.loading = part; });
         signal.throwIfAborted();
         self.lane = lane; self.now = 0;
         await sound.play();

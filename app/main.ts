@@ -3,7 +3,7 @@ import '@fontsource-variable/geist-mono/wght.css';
 import '@fontsource-variable/unbounded/wght.css';
 import './app.css';
 import { beadField, BEADS, wallAt } from '../src/beads';
-import { inkLayer } from '../src/ink';
+import { screenOn } from './screen';
 import { smooth } from '../src/particle-lane';
 import ListenWorker from './listen.worker?worker&inline';
 import { liveLane } from './live-lane';
@@ -13,7 +13,8 @@ import { deck, dropped, readCrate, type Deck, type Entry } from './crate';
 import { library } from './library';
 
 const find = <T extends HTMLElement = HTMLButtonElement>(s: string) => document.querySelector<T>(s)!;
-const canvas = find<HTMLCanvasElement>('#stage'), g = canvas.getContext('2d', { alpha: false })!;
+const screen = screenOn(find<HTMLCanvasElement>('#stage')), { canvas } = screen;
+const ON_MAC = /Mac/.test(navigator.userAgent), COMPUTER = ON_MAC ? 'Mac' : 'PC';
 const status = find<HTMLElement>('[role=status]'), pick = find('#pick'), sources = find<HTMLElement>('#sources');
 const panel = find<HTMLElement>('#look'), adjust = find('#adjust');
 const shelf = find<HTMLElement>('#crate'), songs = find('#songs');
@@ -208,7 +209,8 @@ const liveFill = fuller(), deckFill = new WeakMap<Deck, ReturnType<typeof fuller
 
 // ---- sound sources ----------------------------------------------------------------
 
-interface App { name: string; file: string; pid: number; active: boolean; peak: number }
+/** Windows says how loud a program is, a Mac only whether it is playing. */
+interface App { name: string; file: string; pid: number; active: boolean; peak?: number }
 interface Input { name: string; input: number }
 // What to listen to, by name, so it is found again after it restarts.
 type Choice = { kind: 'all' } | { kind: 'app'; file: string; name: string } | { kind: 'input'; name: string };
@@ -240,7 +242,7 @@ function connect() {
     const { file } = choice, mine = apps.filter(a => a.file === file);
     // Stay with the process in use unless it has gone quiet and another hasn't.
     const current = mine.find(a => 'pid=' + a.pid === address);
-    const best = mine.sort((a, b) => b.peak - a.peak || Number(b.active) - Number(a.active))[0];
+    const best = mine.sort((a, b) => (b.peak ?? 0) - (a.peak ?? 0) || Number(b.active) - Number(a.active))[0];
     const target = current && (current.active || !best.active) ? current : best;
     query = target ? 'pid=' + target.pid : '';
   } else if (choice?.kind === 'input') {
@@ -270,13 +272,13 @@ function list() {
   const byFile = new Map<string, App>();
   for (const a of apps) {
     const b = byFile.get(a.file);
-    if (!b || a.peak > b.peak || (a.active && !b.active)) byFile.set(a.file, a);
+    if (!b || (a.peak ?? 0) > (b.peak ?? 0) || (a.active && !b.active)) byFile.set(a.file, a);
   }
   const items: Row[] = [
     ...[...byFile.values()].map((a): Row => (
       { key: 'app ' + a.file, label: a.name, group: playing(a.file) ? 0 : 1, pick: { kind: 'app', file: a.file, name: a.name }, level: a.peak, off: !playing(a.file) }))
       .sort((a, b) => a.group - b.group || a.label.localeCompare(b.label)),
-    { key: 'all', label: 'Everything on this PC', group: 2, pick: { kind: 'all' } },
+    { key: 'all', label: 'Everything on this ' + COMPUTER, group: 2, pick: { kind: 'all' } },
     ...lines.map((l): Row => ({ key: 'input ' + l.name, label: l.name, group: 3, pick: { kind: 'input', name: l.name } })),
   ];
   const chosen = choice && (choice.kind === 'all' ? 'all' : choice.kind === 'app' ? 'app ' + choice.file : 'input ' + choice.name);
@@ -314,7 +316,7 @@ function list() {
 }
 
 function say() {
-  const name = !choice ? '' : choice.kind === 'all' ? 'Everything on this PC' : choice.name;
+  const name = !choice ? '' : choice.kind === 'all' ? 'Everything on this ' + COMPUTER : choice.name;
   pick.querySelector('span')!.textContent = name || 'Choose a sound source';
   const on = loaded(), hearing = !!worker && lane.quiet < 1;
   pick.classList.toggle('on', hearing);
@@ -324,6 +326,7 @@ function say() {
     : !choice || hearing ? ''
     : !worker ? `Waiting for ${name}.`
     : lane.end < 5 ? ''
+    : ON_MAC && choice.kind !== 'input' ? `Nothing heard from ${name} yet. If it is playing, let Particle Vis record it in System Settings, under Privacy & Security, Screen & System Audio Recording.`
     : choice.kind === 'app' ? `Nothing heard from ${name} yet. If it plays through a DJ controller, pick the controller under inputs instead.`
     : `Nothing heard from ${name} yet.`;
 }
@@ -334,7 +337,7 @@ async function refresh() {
   try {
     const found = await (await fetch('/sources')).json() as { apps: App[]; inputs: Input[] };
     apps = found.apps; lines = found.inputs; gone = false;
-    for (const a of apps) if (a.peak > .0005) heardAt.set(a.file, performance.now());
+    for (const a of apps) if (a.peak === undefined ? a.active : a.peak > .0005) heardAt.set(a.file, performance.now());
     connect(); list();
   } catch { gone = true; }
   say();
@@ -534,7 +537,12 @@ function wake() {
     else document.body.classList.add('idle');
   }, 2500);
 }
-const fullScreen = () => void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+// The Mac's window fills the screen itself, and says when it does.
+const mac = (window as { webkit?: { messageHandlers?: { fullScreen?: { postMessage(to: null): void } } } }).webkit?.messageHandlers?.fullScreen;
+let filling = false;
+const fullScreen = () => void (mac ? mac.postMessage(null) : filling ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+function showFull(full: boolean) { filling = full; find('#full').textContent = full ? 'Exit full screen' : 'Full screen'; }
+addEventListener('macfullscreen', e => showFull((e as CustomEvent<boolean>).detail));
 const usbBox = find<HTMLElement>('#library'), usb = find('#usb');
 const usbList = library(usbBox, (entry, lane) => void play(entry, Math.min(lane, decks[0].entry ? 1 : 0)), () => decks.map(d => d.entry?.id));
 usb.onclick = () => { open(sources, pick, false); open(shelf, songs, false); open(usbBox, usb, usbBox.hidden); if (!usbBox.hidden) usbList.show(); };
@@ -542,13 +550,14 @@ pick.onclick = () => { open(usbBox, usb, false); open(shelf, songs, false); open
 songs.onclick = () => { open(sources, pick, false); open(usbBox, usb, false); open(shelf, songs, shelf.hidden); if (!shelf.hidden) void readShelf(); };
 adjust.onclick = () => open(panel, adjust, panel.hidden);
 find('#full').onclick = fullScreen;
+const anyOpen = () => [usbBox, sources, panel, shelf].some(b => !b.hidden && !b.classList.contains('closing'));
 const closeAll = () => { open(usbBox, usb, false); open(sources, pick, false); open(panel, adjust, false); open(shelf, songs, false); };
 // A click anywhere outside the open panel closes it: on the picture, the song
 // bars, or the gap around the panel. The buttons at the bottom open their own.
 addEventListener('pointerdown', e => {
   const at = e.target as Element;
   if (at.closest?.('#library, #sources, #look, #crate, footer')) return;
-  if ([usbBox, sources, panel, shelf].some(b => !b.hidden && !b.classList.contains('closing'))) closeAll();
+  if (anyOpen()) closeAll();
 }, true);
 canvas.ondblclick = fullScreen;
 // Browsers also report a move when the page changes under a still mouse.
@@ -563,7 +572,7 @@ document.documentElement.onpointerleave = () => { pointX = pointY = NaN; };
 window.onpointerdown = window.onwheel = wake;
 window.onkeydown = e => {
   wake();
-  if (e.key === 'Escape') closeAll();
+  if (e.key === 'Escape') { if (mac && filling && !anyOpen()) fullScreen(); closeAll(); }
   else if (e.key === ' ' && loaded().length && !(e.target instanceof HTMLButtonElement)) {
     e.preventDefault();
     const on = loaded().filter(d => d.lane), stop = on.some(d => !d.sound.paused);
@@ -571,9 +580,9 @@ window.onkeydown = e => {
   }
   else if (e.key === 'F11') { e.preventDefault(); fullScreen(); }
   else if (e.key === 'F2') { e.preventDefault(); document.body.classList.toggle('bare'); }
-  else if (e.key === 'f' && !e.ctrlKey) fullScreen();
+  else if (e.key === 'f' && !e.ctrlKey && !e.metaKey) fullScreen();
 };
-document.onfullscreenchange = () => { find('#full').textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen'; };
+document.onfullscreenchange = () => showFull(!!document.fullscreenElement);
 open(sources, pick, !choice);
 void refresh();
 // The capture program closes when this connection does, so keep reading it.
@@ -584,8 +593,7 @@ void fetch('/alive').then(async r => {
 
 // ---- drawing ----------------------------------------------------------------------------
 
-const ink = inkLayer(), beads = beadField(1);
-const blur = document.createElement('canvas'), soft = blur.getContext('2d')!;
+const beads = beadField(1);
 const LATE = .012;   // stay this far behind the newest sound, so frames never run dry
 let aspect = 0, span = 0;
 type Field = typeof beads;
@@ -613,13 +621,7 @@ function frame(ms: number) {
   // At most 1440 lines. Grains are soft dots, so more would only cost time.
   const scale = Math.min(devicePixelRatio, 1440 / Math.max(1, innerHeight));
   const w = Math.max(2, Math.round(innerWidth * scale)), h = Math.max(2, Math.round(innerHeight * scale));
-  if (canvas.width !== w || canvas.height !== h) {
-    canvas.width = w; canvas.height = h;
-    blur.width = Math.ceil(w / 5); blur.height = Math.ceil(h / 5);
-  }
-  g.globalCompositeOperation = 'source-over';
-  g.fillStyle = '#04050a';
-  g.fillRect(0, 0, w, h);
+  screen.clear(w, h);
   followRisers(dt);
   const on = loaded(), set = settings(), edge = wallAt(set.feel.spread);
   if (on.length) tickDecks();
@@ -677,18 +679,7 @@ function spill(strip: Uint8Array) {
 function paint(grains: typeof beads, data: Data, y: number, w: number, h: number, presence: number, set: Settings) {
   // How much red is going, eased so the middle doesn't flicker.
   cleared += (Math.min(1, Math.max(data.formation[0], 1.5 * data.now[0])) - cleared) * .2;
-  ink.draw(w, h, grains.out, grains.visible, set.grain * Math.sqrt(w * h / 460800), presence, grains.activity, { strip: spill(data.strip), fraction: data.fraction, now: data.now, formation: data.formation }, set.middle > 0 ? cleared : 0, set.middle);
-  if (blur.height !== Math.ceil(h / 5)) blur.height = Math.ceil(h / 5);
-  g.save();
-  g.beginPath(); g.rect(0, y, w, h); g.clip();
-  g.globalCompositeOperation = 'lighter';
-  soft.clearRect(0, 0, blur.width, blur.height);
-  soft.drawImage(ink.canvas, 0, 0, blur.width, blur.height);
-  g.globalAlpha = .16; g.filter = 'blur(9px)';
-  g.drawImage(blur, 0, y, w, h);
-  g.filter = 'none'; g.globalAlpha = 1;
-  g.drawImage(ink.canvas, 0, y);
-  g.restore();
+  screen.lane(y, w, h, grains, set.grain * Math.sqrt(w * h / 460800), presence, { strip: spill(data.strip), fraction: data.fraction, now: data.now, formation: data.formation }, set.middle > 0 ? cleared : 0, set.middle);
 }
 
 /** Seconds the beat lines sit ahead of kicks they found themselves, so they read as on time. A song's stored beatgrid is drawn as it is. */
@@ -699,10 +690,8 @@ function beatLines(first: number, beat: number, left: number, wide: number, y: n
   first -= lead;
   for (let b = Math.ceil((left - first) / beat); first + b * beat < left + wide; b++) {
     const bar = b % 4 === 0, x = Math.round((first + b * beat - left) / wide * w), tick = (bar ? 13 : 6) * scale;
-    g.fillStyle = bar ? '#c9d0ff38' : '#c9d0ff14';
-    g.fillRect(x, y, 1, h);
-    g.fillStyle = bar ? '#e4ebffab' : '#dce5ff61';
-    g.fillRect(x, y + h - tick, 1, tick);
+    screen.rect(x, y, 1, h, bar ? '#c9d0ff38' : '#c9d0ff14');
+    screen.rect(x, y + h - tick, 1, tick, bar ? '#e4ebffab' : '#dce5ff61');
   }
 }
 
@@ -732,8 +721,7 @@ function drawDeck(d: Deck, dt: number, y: number, w: number, h: number, scale: n
     if (lane.first !== null) beatLines(lane.first, lane.beat, d.now - wide / 2, wide, y, w, h, scale, lane.stored ? 0 : LINE_LEAD);
   }
   if (document.body.classList.contains('bare')) return;   // F2 hides the playhead too
-  if (y) { g.fillStyle = '#45495b'; g.fillRect(0, y, w, 1); }
-  g.fillStyle = '#f5f6ff8c';
-  g.fillRect(Math.round(w / 2 - scale / 2), y, Math.max(1, Math.round(scale)), h);
+  if (y) screen.rect(0, y, w, 1, '#45495b');
+  screen.rect(Math.round(w / 2 - scale / 2), y, Math.max(1, Math.round(scale)), h, '#f5f6ff8c');
 }
 void document.fonts.ready.then(() => requestAnimationFrame(frame));

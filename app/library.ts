@@ -5,7 +5,8 @@ import type { Entry } from './crate';
 interface Found { name: string; genre: string; grouping: string; title: string; artist: string }
 interface Song extends Found { tags: string[]; path: string }
 interface Folder { folders: string[]; songs: Song[] }
-interface Drive { root: string; label: string; removable: boolean }
+/** `start` is where a disk's songs are, if that is known. */
+interface Drive { root: string; label: string; removable: boolean; start?: string }
 
 const TAG = /#([A-Za-z0-9][A-Za-z0-9._-]*)#/g;
 const NONE = '(no tag)';
@@ -37,7 +38,9 @@ export function library(box: HTMLElement, play: (entry: Entry, lane: number) => 
   where.value = localStorage.getItem('library-root') ?? '';
   let by = localStorage.getItem('library-by') === 'tag' ? 'tag' : 'folder';
 
-  const join = (dir: string, name: string) => dir.replace(/\\$/, '') + '\\' + name;
+  /** Windows and the Mac write paths with different slashes. */
+  const slash = (path: string) => path.startsWith('/') ? '/' : '\\';
+  const join = (dir: string, name: string) => dir.replace(/[\\/]$/, '') + slash(dir) + name;
   const everything = () => [...folders.values()].flatMap(f => f.songs);
   const words = () => search.value.toLowerCase().split(/\s+/).filter(Boolean);
   const passes = (s: Song, w = words()) => s.tags.some(t => !off.has(t)) &&
@@ -213,7 +216,7 @@ export function library(box: HTMLElement, play: (entry: Entry, lane: number) => 
     };
     if (root) look(root);
     if (!unread.length) return false;
-    const depth = (p: string) => p.split('\\').length, least = Math.min(...unread.map(depth));
+    const depth = (p: string) => p.split(slash(p)).length, least = Math.min(...unread.map(depth));
     for (const path of unread.filter(p => depth(p) === least)) { await read(path).catch(() => folders.set(path, { folders: [], songs: [] })); draw(); }
     return true;
   }
@@ -266,21 +269,31 @@ export function library(box: HTMLElement, play: (entry: Entry, lane: number) => 
     if (root) await readAll();
   }
 
+  let sticks = new Set<string>();
+  /** Lists the disks. Returns a stick that has just been put in, to move to. */
   async function showDrives() {
     const list: Drive[] = await fetch('/drives').then(r => (r.ok ? r.json() : [])).catch(() => []);
     part('.drives').replaceChildren(...list.map(d => {
       const b = document.createElement('button');
       b.className = d.removable ? 'usb' : '';
-      b.textContent = d.root.slice(0, 2) + (d.label ? ' ' + d.label : '');
+      b.textContent = d.root.startsWith('/') ? d.label : d.root.slice(0, 2) + (d.label ? ' ' + d.label : '');
       b.title = d.removable ? 'USB stick' : 'Drive';
       // A DJ stick keeps its songs in \music: start there, or at the top when it isn't there.
-      b.onclick = () => { where.value = d.root + 'music'; void start(d.root); };
+      b.onclick = () => { where.value = d.start ?? d.root + 'music'; void start(d.root); };
       return b;
     }));
-    if (!where.value) {
-      const usb = list.find(d => d.removable);
-      if (usb) where.value = usb.root + 'music';
+    const usb = list.find(d => d.removable), known = list.find(d => d.start);
+    if (!known) {
+      if (!where.value && usb) where.value = usb.root + 'music';
+      return '';
     }
+    // On a Mac, a stick that has been put in since the last look goes first.
+    // Without one, start in the last folder if its disk is still there.
+    const here = (d: Drive) => (where.value + '/').startsWith(d.root), fresh = list.find(d => d.removable && !sticks.has(d.root));
+    sticks = new Set(list.filter(d => d.removable).map(d => d.root));
+    if (fresh && !here(fresh)) { where.value = fresh.root + 'music'; return fresh.root; }
+    if (!list.some(here)) where.value = known.start!;
+    return '';
   }
 
   part('.scan').onclick = () => void start();
@@ -307,7 +320,7 @@ export function library(box: HTMLElement, play: (entry: Entry, lane: number) => 
   return {
     /** Called when the panel opens. Reads the starting folder the first time. */
     show() {
-      void showDrives().then(() => { if (first && where.value) void start(); first = false; });
+      void showDrives().then(stick => { if (where.value && (first || (stick && !root.startsWith(stick)))) void start(stick); first = false; });
       draw();
     },
     /** The song after this one among those shown, for a deck that carries on. */
