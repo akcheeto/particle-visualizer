@@ -1,10 +1,10 @@
-import { fft, HOP, RATE } from './listen';
+import { fft, HOP, RATE, type Frame } from './listen';
 
 // In a finished mix the start of a syllable looks a lot like a clap: a sudden
 // burst across the mids and highs. Two things set a clap apart. It is noise,
 // where a voice has harmonics, and 80 ms later most of it is gone, where a
 // syllable is still being sung. Only a song heard ahead of time can tell the
-// second, so live sound keeps every clap.
+// second. Live sound goes by the noise, and by whether the burst keeps time.
 const SIZE = 1024, LATER = .08, ON = .15, APART = 12;
 const bin = (hz: number) => Math.round(hz * SIZE / RATE);
 // The weights were fitted on 1,400 bursts from five songs, against their separated drums and voices.
@@ -95,4 +95,41 @@ export function flattenWords(levels: Uint8Array, stride: number, at: number, l: 
     while (from > start - 12 && from > 0 && high[from] > bed) from--;
     for (let j = from; j <= until; j++) if (high[j] > bed) levels[j * stride + at] = bed + (high[j] - bed) * part;
   }
+}
+
+/**
+ * The same for live sound, which can't wait to hear how a burst ends. A burst
+ * keeps its light if it sounds like noise and came four times before at a steady
+ * pace. Gives the clap and the highs to show for a frame.
+ */
+export function wordGate() {
+  const PAST = 1200, highs = new Float32Array(PAST), rises = new Float32Array(PAST);   // about 5 s
+  let n = 0, part = 1, since = 1000, peak = 0, bed = 0;
+  const back = (a: Float32Array, frames: number) => frames > n || frames >= PAST ? 0 : a[(n - frames) % PAST];
+  const before = (frames: number) => Math.max(back(rises, frames - 2), back(rises, frames - 1), back(rises, frames), back(rises, frames + 1), back(rises, frames + 2));
+  const steady = (rise: number) => {
+    let best = 0;
+    for (let pace = 75; pace <= 260; pace++) {
+      let sum = 0;
+      for (let k = 1; k <= 4; k++) { const other = (before(k * pace) + 4) / (rise + 4); sum += Math.min(other, 1 / other); }
+      best = Math.max(best, sum / 4);
+    }
+    return best;
+  };
+  return ({ high, clap, grain }: Pick<Frame, 'high' | 'clap' | 'grain'>) => {
+    let around = 0;
+    for (let k = 4; k <= 25; k++) around += back(highs, k) / 22;
+    const rise = Math.max(0, high - around);
+    highs[n % PAST] = high; rises[n % PAST] = rise;
+    since++;
+    if (since > 15 && high > 1.5 * around + 12) { since = 0; peak = 0; bed = around; }
+    // It is judged again while it still climbs, for up to 60 ms.
+    if (since < 15 && high > peak) {
+      peak = high;
+      const g = grain();
+      part = sureness(2.49 * log(g.high) + .81 * log(g.mid) - .32 * log(g.balance) + 5.02 * steady(Math.max(20, high - bed)) - 1.35);
+    } else if (since >= 15 && high <= 1.15 * bed + 4 || since > 75) part += (1 - part) * .1;
+    n++;
+    return { clap: clap * part, high: high > bed && part < 1 ? bed + (high - bed) * part : high };
+  };
 }

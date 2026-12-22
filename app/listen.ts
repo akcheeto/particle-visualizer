@@ -25,7 +25,11 @@ export interface Frame {
   wave: Float32Array;   // low-passed waveform, WAVE_PER_FRAME samples
   loud: number;    // level before automatic gain, 0..1
   gain: number;    // the automatic gain
+  grain: () => Grain;
 }
+
+/** The last 21 ms: how much like noise the mids and highs are, 1 for noise and near 0 for a few harmonics, and the highs' power against the mids'. */
+export interface Grain { mid: number; high: number; balance: number }
 
 export function fft(SIZE: number) {
   const cos = new Float32Array(SIZE / 2), sin = new Float32Array(SIZE / 2), flip = new Uint16Array(SIZE);
@@ -271,7 +275,7 @@ export function listener() {
       kick: real ? kick.level : 0, hit,
       clap: claps(bands[1] * share.hitMid, bands[2] * share.hitHigh),
       voice: bands[1] * share.voice, pitch: pitch ? pitchByte(2 ** pitch) : 0,
-      wave: shape, loud, gain,
+      wave: shape, loud, gain, grain,
     };
   }
 
@@ -318,6 +322,17 @@ export function listener() {
     head = (head + 1) % PAST;
     return { hitMid: Math.sqrt(hitMid / (mid + 1e-12)), hitHigh: Math.sqrt(hitHigh / (high + 1e-12)), voice: Math.sqrt(voice / (mid + 1e-12)),
       steady: Math.sqrt(Math.max(0, 1 - hitMid / (mid + 1e-12))) };
+  }
+
+  /** Read from the last spectrum, so ask before the next frame is pushed. */
+  function grain(): Grain {
+    const range = (from: number, to: number) => {
+      let sum = 0, logs = 0, n = 0;
+      for (let k = Math.round(from * SIZE / RATE); k < Math.min(BINS, to * SIZE / RATE + 1); k++) { const p = total[k] ** 2 + 1e-12; sum += p; logs += Math.log(p); n++; }
+      return { power: sum, noise: Math.exp(logs / n) / (sum / n) };
+    };
+    const mid = range(300, 2600), high = range(3000, 10000);
+    return { mid: mid.noise, high: high.noise, balance: high.power / mid.power };
   }
 
   return { push, get gain() { return gain; } };

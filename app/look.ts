@@ -4,11 +4,11 @@ import { laneData, smooth, type Heard } from '../src/particle-lane';
 import type { Clip, Song } from '../src/model';
 
 // Every slider starts at nothing and ends well past the normal look. The
-// defaults are the look ak picked on 2026-12-18.
+// defaults are the look ak picked on 2026-12-22.
 export const DEFAULTS = {
-  energy: 194, persistence: 27, vertical: 121, horizontal: 65, explode: 29, zoom: 49, red: 78, blue: 35, purple: 56,
-  pull: 100, kickLength: 210, release: 100, clap: 100, amount: 93, grain: 40, spread: 85, playhead: 72,
-  fullness: 100, middle: 0,
+  energy: 194, persistence: 36, vertical: 121, horizontal: 65, explode: 0, zoom: 49, red: 174, blue: 18, purple: 46,
+  pull: 100, kickLength: 272, release: 100, clap: 100, amount: 93, grain: 40, spread: 85, playhead: 79,
+  fullness: 84, middle: 0,
 };
 export type Knob = keyof typeof DEFAULTS;
 
