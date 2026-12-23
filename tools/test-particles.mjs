@@ -224,10 +224,37 @@ try {
   // Nothing shakes: each grain is drawn where it is, and its path is smooth.
   {
     const f = play(pulse, .4), bends = [], path = [f.y.slice()];
-    for (let i = 0; i < f.visible; i++) if (f.out[i * BEAD_FLOATS + 4] !== 2) assert.equal(f.out[i * BEAD_FLOATS], f.out[i * BEAD_FLOATS + 7]);
+    for (let i = 0; i < f.visible; i++) {
+      // Blue shows the sound right where it is. Red may have trailed off to the left of a kick, but never to the right or far.
+      const o = i * BEAD_FLOATS, ahead = f.out[o + 7] - f.out[o];
+      if (f.out[o + 4] === 1) assert.equal(ahead, 0);
+      if (f.out[o + 4] === 0) assert.ok(ahead > -1e-6 && ahead < .131, 'red stays near its kick');
+    }
     for (let n = 1; n < 3; n++) { f.step(1 / 240, 0, pulse(.4, bars), feel); path.push(f.y.slice()); }
     for (let i = 0; i < f.count; i++) bends.push(Math.abs(path[0][i] - 2 * path[1][i] + path[2][i]));
     assert.ok(middle(bends) < .001, 'grains move smoothly');
+  }
+  // A kick after a silence thins out to its left. One that follows another keeps its place, so kicks in a row stay one line.
+  {
+    const trailed = (joined, live = false) => {
+      const f = beadField(3); f.reset(live ? 18000 : 3000, 1280 / 360, wallAt(1));
+      for (let k = 0; k < 60; k++) {
+        const data = structuredClone(pulse(.35, bars));
+        if (joined) for (let o = 2048 * 4; o < 2048 * 8; o += 4) data.strip[o + 2] = 200;
+        // Live, nothing has been heard yet a little way right of the present.
+        if (live) { data.playhead = .6; for (let o = 2048 * 4 + 1500 * 4; o < 2048 * 8; o += 4) data.strip[o + 2] = 0; }
+        f.step(dt, 0, data, feel);
+      }
+      const red = Array.from({ length: f.visible }, (_, k) => k * BEAD_FLOATS).filter(o => f.out[o + 4] === 0);
+      if (!live) return red.filter(o => f.out[o + 7] - f.out[o] > .01).length;
+      // How many of the grains in a stretch before the end still show the kick.
+      const end = 1499 / 2046, lit = (from, to) => { const all = red.filter(o => end - f.out[o] > from && end - f.out[o] < to); return all.filter(o => f.out[o + 7] < end).length / all.length; };
+      return [lit(.002, .02), lit(.02, .05), lit(.14, .2)];
+    };
+    assert.ok(trailed(false) > 50, 'a lone kick trails off: ' + trailed(false));
+    assert.equal(trailed(true), 0, 'a kick in a row does not');
+    const [last, before, whole] = trailed(true, true);
+    assert.ok(last < .4 && before > last + .1 && before < .9 && whole === 1, `live, a kick thins out toward the end of what was heard: ${[last, before, whole]}`);
   }
   // Purple drifts left and winds up and down whatever the sliders say.
   {
@@ -353,6 +380,36 @@ try {
     pairs++;
   }
   assert.ok(pairs > 200 && agree / pairs < .7, 'neighbouring beads are not locked to one path');
+  // A pause keeps the picture that was on screen, and the grains drift on.
+  {
+    const f = beadField(3), still = { ...feel, still: true }; f.reset(3600, 1280 / 360, wallAt(1));
+    const light = () => { const o = new Map(); for (let k = 0; k < f.visible; k++) o.set(k, [f.out[k * BEAD_FLOATS + 2], f.out[k * BEAD_FLOATS + 7]]); return o; };
+    for (let k = 0; k < 2; k++) f.step(dt, 0, pulse(.3, bars), still, false);
+    assert.ok(f.shown < .01, 'before anything has played there is nothing to keep');
+    for (let k = 0; k < 60; k++) f.step(dt, .01, pulse(.3, bars), still);
+    const was = light(), from = f.out.slice(), lit = f.shown;
+    for (let k = 0; k < 180; k++) f.step(dt, 0, pulse(.3, bars), still, false);
+    let most = 0, moved = 0; for (const [k, v] of light()) { most = Math.max(most, Math.abs(v[0] - was.get(k)[0]), Math.abs(v[1] - was.get(k)[1])); moved += Math.abs(f.out[k * BEAD_FLOATS] - from[k * BEAD_FLOATS]) > .001; }
+    assert.ok(most < .05 && f.shown === lit, 'paused, every grain keeps its light: ' + most);
+    assert.ok(moved > f.visible / 2, 'and still drifts');
+    // It is an idle animation, not a still: seconds into the pause the grains are still on their way.
+    const here = f.out.slice(); for (let k = 0; k < 60; k++) f.step(dt, 0, pulse(.3, bars), still, false);
+    for (const b of [0, 1, 2]) {
+      const far = Array.from({ length: f.visible }, (_, k) => k * BEAD_FLOATS).filter(o => Math.round(f.out[o + 4]) === b)
+        .map(o => Math.hypot((f.out[o] - here[o]) * f.width, f.out[o + 1] - here[o + 1])).sort((p, q) => p - q);
+      if (process.env.SHOW) console.log('band', b, 'moved in the 4th second, median', far[far.length >> 1]);
+      assert.ok(far[far.length >> 1] > .02, 'paused, the grains keep flowing: ' + far[far.length >> 1]);
+    }
+    let jump = 0; for (let k = 0; k < 60; k++) {
+      const a = light(), at = f.out.slice(); f.step(dt, 0, pulse(.3, bars), still);
+      // A grain that left one side and came in at the other moves anyway, paused or not.
+      if (k < 20) for (const [i, v] of light()) if (Math.abs(f.out[i * BEAD_FLOATS] - at[i * BEAD_FLOATS]) < .5) jump = Math.max(jump, Math.abs(v[1] - a.get(i)[1]));
+    }
+    assert.ok(jump < .08, 'played again, the light goes back a little at a time: ' + jump);
+    const blue = Array.from({ length: f.visible }, (_, k) => k).filter(k => Math.round(f.out[k * BEAD_FLOATS + 4]) !== 2);
+    // A red one may have trailed off to the left of its kick.
+    assert.ok(blue.every(k => { const o = k * BEAD_FLOATS, ahead = f.out[o + 7] - f.out[o]; return f.out[o + 4] < .5 ? ahead > -1e-6 && ahead < .131 : ahead === 0; }), 'until each grain answers to its own place again');
+  }
   console.log('Particle analysis and motion checks passed.');
 } finally {
   await app.close();

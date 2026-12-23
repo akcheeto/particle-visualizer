@@ -3,31 +3,24 @@ import '@fontsource-variable/geist-mono/wght.css';
 import '@fontsource-variable/unbounded/wght.css';
 import './app.css';
 import { beadField, BEADS, wallAt } from '../src/beads';
-import { inkLayer } from '../src/ink';
-import { smooth } from '../src/particle-lane';
+import { screenOn } from './screen';
 import ListenWorker from './listen.worker?worker&inline';
 import { liveLane } from './live-lane';
 import { camelot } from '../src/camelot';
 import { riserAt } from './riser';
+import { centerFade, DEFAULTS, filled, fuller, settings, shape, spill, type Data, type Knob, type Settings } from './look';
 import { deck, dropped, readCrate, type Deck, type Entry } from './crate';
-import { library } from './library';
+import { library, songAt } from './library';
 
 const find = <T extends HTMLElement = HTMLButtonElement>(s: string) => document.querySelector<T>(s)!;
-const canvas = find<HTMLCanvasElement>('#stage'), g = canvas.getContext('2d', { alpha: false })!;
+const screen = screenOn(find<HTMLCanvasElement>('#stage')), { canvas } = screen;
+const ON_MAC = /Mac/.test(navigator.userAgent), COMPUTER = ON_MAC ? 'Mac' : 'PC';
 const status = find<HTMLElement>('[role=status]'), pick = find('#pick'), sources = find<HTMLElement>('#sources');
 const panel = find<HTMLElement>('#look'), adjust = find('#adjust');
 const shelf = find<HTMLElement>('#crate'), songs = find('#songs');
 
 // ---- look -----------------------------------------------------------------------
 
-// Every slider starts at nothing and ends well past the normal look. The
-// defaults are the look ak picked on 2026-12-18.
-const DEFAULTS = {
-  energy: 194, persistence: 27, vertical: 121, horizontal: 65, explode: 29, zoom: 49, red: 78, blue: 35, purple: 56,
-  pull: 100, kickLength: 210, release: 100, clap: 100, amount: 93, grain: 40, spread: 85, playhead: 72,
-  fullness: 100, middle: 0,
-};
-type Knob = keyof typeof DEFAULTS;
 const knobs = { ...DEFAULTS };
 // Settings are kept by the program, in a file next to it, within a quarter of
 // a second of any change. The browser keeps a copy in case that folder can't be
@@ -76,7 +69,7 @@ panel.innerHTML = `
   <details><summary>Kicks and claps</summary>
     ${slider('pull', 'Kick pull', 200)}${slider('kickLength', 'Kick length', 600)}${slider('release', 'Release', 500)}
     ${slider('clap', 'Clap and snare burst', 400)}${slider('playhead', 'Now line position (live sound)', 100)}
-    ${slider('middle', 'Clear the middle while red plays', 100)}
+    ${slider('middle', 'Clear the middle while kicks land', 100)}
   </details>
   <button id="reset">Reset to defaults</button>`;
 const inputs = [...panel.querySelectorAll('input')];
@@ -136,8 +129,7 @@ function showFollow() {
   showKnobs();
 }
 follow.onclick = () => { following = !following; keep({ riser: following }); showFollow(); };
-// How much red is going, eased so the cleared band doesn't flicker.
-let cleared = 0;
+const clearing = centerFade();
 showFollow();
 /** A build-up lifts the grains and draws them in. The drop throws them out to the sides. */
 const moved = (id: Knob) => Math.min(400, !following ? knobs[id]
@@ -167,48 +159,12 @@ function followRisers(dt: number) {
   }
 }
 
-/** The sliders in the units the lanes and grains use. */
-function settings() {
-  const part = (id: Knob) => moved(id) / 100, stay = part('persistence'), energy = part('energy');
-  return {
-    span: 12 * (.4 / 12) ** part('zoom'), playhead: part('playhead'),
-    holdMs: 1500 * stay * stay, length: Math.max(.25, part('kickLength')), clap: part('clap') * Math.min(2, energy),
-    // Shapes fade in over the first few percent, and start to stay for good past the middle.
-    form: smooth(stay / .15), keep: smooth((stay - .55) / .45), grain: Math.max(.12, part('grain')),
-    feel: { spread: 1.75 * part('spread'), pull: part('pull'), release: part('release'), flow: energy, energy,
-      red: part('red'), blue: part('blue'), purple: part('purple'), vertical: part('vertical'), horizontal: part('horizontal'), burst: part('explode'), amount: part('amount') },
-    fullness: part('fullness'), middle: part('middle'),
-  };
-}
-type Settings = ReturnType<typeof settings>;
-
-// A held melody fills the screen, even where the track itself is thin: a
-// voice, more so the higher it sings, a lead synth that hangs on, and a
-// build-up. More blue and purple grains come out while it lasts.
-//   fill = 0.7 * voice * (0.4 + 0.6 * height) + 2.5 * max(0, held - 0.7) + build
-// voice is how clearly something is sung (0 to 1), height where its pitch sits
-// among the song's recent notes (0 lowest, 1 highest), held the mid range
-// averaged over the last second or two (0 to 1), build how far a build-up has got.
-function fuller() {
-  let held = 0, fill = 0;
-  return (data: Data, build: number, dt: number) => {
-    const ease = (from: number, to: number, up: number, down: number) => from + (to - from) * (1 - Math.exp(-dt / (to > from ? up : down)));
-    held = ease(held, data.now[1], .5, 2);
-    const voice = data.voiced[0], height = (data.voiced[1] + 1) / 2;
-    const want = Math.min(1, .7 * voice * (.4 + .6 * height) + 2.5 * Math.max(0, held - .7) + build);
-    return fill = ease(fill, want, .5, 1.5);
-  };
-}
-/** How many grains of each color a lane shows, with the melody filling it out. */
-function filled(set: Settings, fill: number) {
-  const more = fill * set.fullness;
-  return { ...set.feel, keep: set.keep, blue: Math.min(1, set.feel.blue * (1 + 1.5 * more)), purple: Math.min(1, set.feel.purple * (1 + .8 * more)) };
-}
 const liveFill = fuller(), deckFill = new WeakMap<Deck, ReturnType<typeof fuller>>();
 
 // ---- sound sources ----------------------------------------------------------------
 
-interface App { name: string; file: string; pid: number; active: boolean; peak: number }
+/** Windows says how loud a program is, a Mac only whether it is playing. */
+interface App { name: string; file: string; pid: number; active: boolean; peak?: number }
 interface Input { name: string; input: number }
 // What to listen to, by name, so it is found again after it restarts.
 type Choice = { kind: 'all' } | { kind: 'app'; file: string; name: string } | { kind: 'input'; name: string };
@@ -240,7 +196,7 @@ function connect() {
     const { file } = choice, mine = apps.filter(a => a.file === file);
     // Stay with the process in use unless it has gone quiet and another hasn't.
     const current = mine.find(a => 'pid=' + a.pid === address);
-    const best = mine.sort((a, b) => b.peak - a.peak || Number(b.active) - Number(a.active))[0];
+    const best = mine.sort((a, b) => (b.peak ?? 0) - (a.peak ?? 0) || Number(b.active) - Number(a.active))[0];
     const target = current && (current.active || !best.active) ? current : best;
     query = target ? 'pid=' + target.pid : '';
   } else if (choice?.kind === 'input') {
@@ -270,13 +226,13 @@ function list() {
   const byFile = new Map<string, App>();
   for (const a of apps) {
     const b = byFile.get(a.file);
-    if (!b || a.peak > b.peak || (a.active && !b.active)) byFile.set(a.file, a);
+    if (!b || (a.peak ?? 0) > (b.peak ?? 0) || (a.active && !b.active)) byFile.set(a.file, a);
   }
   const items: Row[] = [
     ...[...byFile.values()].map((a): Row => (
       { key: 'app ' + a.file, label: a.name, group: playing(a.file) ? 0 : 1, pick: { kind: 'app', file: a.file, name: a.name }, level: a.peak, off: !playing(a.file) }))
       .sort((a, b) => a.group - b.group || a.label.localeCompare(b.label)),
-    { key: 'all', label: 'Everything on this PC', group: 2, pick: { kind: 'all' } },
+    { key: 'all', label: 'Everything on this ' + COMPUTER, group: 2, pick: { kind: 'all' } },
     ...lines.map((l): Row => ({ key: 'input ' + l.name, label: l.name, group: 3, pick: { kind: 'input', name: l.name } })),
   ];
   const chosen = choice && (choice.kind === 'all' ? 'all' : choice.kind === 'app' ? 'app ' + choice.file : 'input ' + choice.name);
@@ -314,7 +270,7 @@ function list() {
 }
 
 function say() {
-  const name = !choice ? '' : choice.kind === 'all' ? 'Everything on this PC' : choice.name;
+  const name = !choice ? '' : choice.kind === 'all' ? 'Everything on this ' + COMPUTER : choice.name;
   pick.querySelector('span')!.textContent = name || 'Choose a sound source';
   const on = loaded(), hearing = !!worker && lane.quiet < 1;
   pick.classList.toggle('on', hearing);
@@ -324,6 +280,7 @@ function say() {
     : !choice || hearing ? ''
     : !worker ? `Waiting for ${name}.`
     : lane.end < 5 ? ''
+    : ON_MAC && choice.kind !== 'input' ? `Nothing heard from ${name} yet. If it is playing, let Particle Vis record it in System Settings, under Privacy & Security, Screen & System Audio Recording.`
     : choice.kind === 'app' ? `Nothing heard from ${name} yet. If it plays through a DJ controller, pick the controller under inputs instead.`
     : `Nothing heard from ${name} yet.`;
 }
@@ -334,7 +291,7 @@ async function refresh() {
   try {
     const found = await (await fetch('/sources')).json() as { apps: App[]; inputs: Input[] };
     apps = found.apps; lines = found.inputs; gone = false;
-    for (const a of apps) if (a.peak > .0005) heardAt.set(a.file, performance.now());
+    for (const a of apps) if (a.peak === undefined ? a.active : a.peak > .0005) heardAt.set(a.file, performance.now());
     connect(); list();
   } catch { gone = true; }
   say();
@@ -360,8 +317,8 @@ const genrePick = shelf.querySelector<HTMLSelectElement>('#genre-pick')!;
 genrePick.onchange = () => { localStorage.setItem('crate-genre', genrePick.value); showCards(); };
 const inGenre = (e: Entry) => !genrePick.value || (genrePick.value === '-' ? !e.tags?.length : !!e.tags?.includes(genrePick.value));
 
-async function play(entry: Entry, at: number) {
-  const job = decks[at].load(entry);
+async function play(entry: Entry, at: number, paused = false) {
+  const job = decks[at].load(entry, paused);
   connect(); showDecks(); showCards(); say();
   await job;
   showDecks(); say();
@@ -534,21 +491,35 @@ function wake() {
     else document.body.classList.add('idle');
   }, 2500);
 }
-const fullScreen = () => void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+// The Mac's window fills the screen itself, and says when it does.
+const shell = (window as { webkit?: { messageHandlers?: Partial<Record<'fullScreen' | 'ready', { postMessage(to: null): void }>> } }).webkit?.messageHandlers, mac = shell?.fullScreen;
+let filling = false;
+const fullScreen = () => void (mac ? mac.postMessage(null) : filling ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+function showFull(full: boolean) { filling = full; find('#full').textContent = full ? 'Exit full screen' : 'Full screen'; }
+addEventListener('macfullscreen', e => showFull((e as CustomEvent<boolean>).detail));
 const usbBox = find<HTMLElement>('#library'), usb = find('#usb');
 const usbList = library(usbBox, (entry, lane) => void play(entry, Math.min(lane, decks[0].entry ? 1 : 0)), () => decks.map(d => d.entry?.id));
+// A song opened with the Mac app takes the place of whatever is playing.
+addEventListener('macopen', e => {
+  const { path, title, artist, paused } = (e as CustomEvent<{ path: string; title: string; artist: string; paused: boolean }>).detail;
+  closeAll();
+  decks[1].eject();
+  void play(songAt(path, title, artist), 0, paused);
+});
+shell?.ready?.postMessage(null);
 usb.onclick = () => { open(sources, pick, false); open(shelf, songs, false); open(usbBox, usb, usbBox.hidden); if (!usbBox.hidden) usbList.show(); };
 pick.onclick = () => { open(usbBox, usb, false); open(shelf, songs, false); open(sources, pick, sources.hidden); if (!sources.hidden) void refresh(); };
 songs.onclick = () => { open(sources, pick, false); open(usbBox, usb, false); open(shelf, songs, shelf.hidden); if (!shelf.hidden) void readShelf(); };
 adjust.onclick = () => open(panel, adjust, panel.hidden);
 find('#full').onclick = fullScreen;
+const anyOpen = () => [usbBox, sources, panel, shelf].some(b => !b.hidden && !b.classList.contains('closing'));
 const closeAll = () => { open(usbBox, usb, false); open(sources, pick, false); open(panel, adjust, false); open(shelf, songs, false); };
 // A click anywhere outside the open panel closes it: on the picture, the song
 // bars, or the gap around the panel. The buttons at the bottom open their own.
 addEventListener('pointerdown', e => {
   const at = e.target as Element;
   if (at.closest?.('#library, #sources, #look, #crate, footer')) return;
-  if ([usbBox, sources, panel, shelf].some(b => !b.hidden && !b.classList.contains('closing'))) closeAll();
+  if (anyOpen()) closeAll();
 }, true);
 canvas.ondblclick = fullScreen;
 // Browsers also report a move when the page changes under a still mouse.
@@ -563,7 +534,7 @@ document.documentElement.onpointerleave = () => { pointX = pointY = NaN; };
 window.onpointerdown = window.onwheel = wake;
 window.onkeydown = e => {
   wake();
-  if (e.key === 'Escape') closeAll();
+  if (e.key === 'Escape') { if (mac && filling && !anyOpen()) fullScreen(); closeAll(); }
   else if (e.key === ' ' && loaded().length && !(e.target instanceof HTMLButtonElement)) {
     e.preventDefault();
     const on = loaded().filter(d => d.lane), stop = on.some(d => !d.sound.paused);
@@ -571,9 +542,9 @@ window.onkeydown = e => {
   }
   else if (e.key === 'F11') { e.preventDefault(); fullScreen(); }
   else if (e.key === 'F2') { e.preventDefault(); document.body.classList.toggle('bare'); }
-  else if (e.key === 'f' && !e.ctrlKey) fullScreen();
+  else if (e.key === 'f' && !e.ctrlKey && !e.metaKey) fullScreen();
 };
-document.onfullscreenchange = () => { find('#full').textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen'; };
+document.onfullscreenchange = () => showFull(!!document.fullscreenElement);
 open(sources, pick, !choice);
 void refresh();
 // The capture program closes when this connection does, so keep reading it.
@@ -584,8 +555,7 @@ void fetch('/alive').then(async r => {
 
 // ---- drawing ----------------------------------------------------------------------------
 
-const ink = inkLayer(), beads = beadField(1);
-const blur = document.createElement('canvas'), soft = blur.getContext('2d')!;
+const beads = beadField(1);
 const LATE = .012;   // stay this far behind the newest sound, so frames never run dry
 let aspect = 0, span = 0;
 type Field = typeof beads;
@@ -606,6 +576,7 @@ function point(field: Field, top: number, rows: number, dt: number) {
   if (Math.abs(y) < 1.2) field.poke(pointX / innerWidth * field.width, y, dt);
   else field.poke(NaN, NaN);
 }
+const look = () => settings(id => moved(id) / 100);
 function frame(ms: number) {
   requestAnimationFrame(frame);
   const wall = ms / 1000, dt = Math.min(.05, Math.max(0, wall - lastWall)) || 1 / 60;
@@ -613,15 +584,9 @@ function frame(ms: number) {
   // At most 1440 lines. Grains are soft dots, so more would only cost time.
   const scale = Math.min(devicePixelRatio, 1440 / Math.max(1, innerHeight));
   const w = Math.max(2, Math.round(innerWidth * scale)), h = Math.max(2, Math.round(innerHeight * scale));
-  if (canvas.width !== w || canvas.height !== h) {
-    canvas.width = w; canvas.height = h;
-    blur.width = Math.ceil(w / 5); blur.height = Math.ceil(h / 5);
-  }
-  g.globalCompositeOperation = 'source-over';
-  g.fillStyle = '#04050a';
-  g.fillRect(0, 0, w, h);
+  screen.clear(w, h);
   followRisers(dt);
-  const on = loaded(), set = settings(), edge = wallAt(set.feel.spread);
+  const on = loaded(), set = look(), edge = wallAt(set.feel.spread);
   if (on.length) tickDecks();
   // Until the first song has been read, the grains already on screen float on.
   if (on.some(d => d.lane || lastLane.has(d))) {
@@ -644,51 +609,10 @@ function frame(ms: number) {
   span = set.span;
   const fill = liveFill(data, lane.quiet < 1.5 ? lane.riser : 0, dt);
   beads.step(dt, scroll, data, { ...filled(set, fill), sweep: true }, playing);
-  paint(beads, data, 0, w, h, beads.presence * beads.activity, set);
+  paint(beads, data, 0, w, h, beads.presence * beads.activity, set, playing ? dt : 0);
 }
-type Data = ReturnType<typeof lane.read> | ReturnType<NonNullable<Deck['lane']>['read']>;
-/** Persistence at its ends: at 0 no shape forms, at 100 they all stand for good. */
-function shape<T extends Data>(data: T, { form, keep }: Settings, playing: boolean): T {
-  for (let b = 0; b < 4; b++) data.formation[b] = Math.max(data.formation[b] * form, playing ? keep : 0);
-  data.voiced[0] *= form;
-  data.slam *= 1 - keep;
-  return data;
-}
-
-// Light spills a little way along the lane, so a quiet stretch next to a loud
-// one fades into it and has no hard edge. Only what is drawn is changed.
-const lit = new Uint8Array(2048 * 8), sums = new Float64Array(2049), smear = new Float32Array(2048);
-const SPILL = 150;
-function spill(strip: Uint8Array) {
-  lit.set(strip.subarray(0, lit.length));
-  for (const at of [0, 1, 2, 2048 * 4 + 3]) {
-    for (let t = 0; t < 2048; t++) smear[t] = strip[at + t * 4];
-    for (let pass = 0; pass < 2; pass++) {
-      for (let t = 0; t < 2048; t++) sums[t + 1] = sums[t] + smear[t];
-      for (let t = 0; t < 2048; t++) {
-        const from = Math.max(0, t - SPILL), to = Math.min(2048, t + SPILL + 1);
-        smear[t] = (sums[to] - sums[from]) / (to - from);
-      }
-    }
-    for (let t = 0; t < 2048; t++) lit[at + t * 4] = Math.max(lit[at + t * 4], .35 * smear[t]);
-  }
-  return lit;
-}
-function paint(grains: typeof beads, data: Data, y: number, w: number, h: number, presence: number, set: Settings) {
-  // How much red is going, eased so the middle doesn't flicker.
-  cleared += (Math.min(1, Math.max(data.formation[0], 1.5 * data.now[0])) - cleared) * .2;
-  ink.draw(w, h, grains.out, grains.visible, set.grain * Math.sqrt(w * h / 460800), presence, grains.activity, { strip: spill(data.strip), fraction: data.fraction, now: data.now, formation: data.formation }, set.middle > 0 ? cleared : 0, set.middle);
-  if (blur.height !== Math.ceil(h / 5)) blur.height = Math.ceil(h / 5);
-  g.save();
-  g.beginPath(); g.rect(0, y, w, h); g.clip();
-  g.globalCompositeOperation = 'lighter';
-  soft.clearRect(0, 0, blur.width, blur.height);
-  soft.drawImage(ink.canvas, 0, 0, blur.width, blur.height);
-  g.globalAlpha = .16; g.filter = 'blur(9px)';
-  g.drawImage(blur, 0, y, w, h);
-  g.filter = 'none'; g.globalAlpha = 1;
-  g.drawImage(ink.canvas, 0, y);
-  g.restore();
+function paint(grains: typeof beads, data: Data, y: number, w: number, h: number, presence: number, set: Settings, dt: number) {
+  screen.lane(y, w, h, grains, set.grain * Math.sqrt(w * h / 460800), presence, { strip: spill(data.strip), fraction: data.fraction, now: data.now, formation: data.formation }, set.middle > 0 ? clearing(data.formation[0], dt) : 0, set.middle);
 }
 
 /** Seconds the beat lines sit ahead of kicks they found themselves, so they read as on time. A song's stored beatgrid is drawn as it is. */
@@ -699,10 +623,8 @@ function beatLines(first: number, beat: number, left: number, wide: number, y: n
   first -= lead;
   for (let b = Math.ceil((left - first) / beat); first + b * beat < left + wide; b++) {
     const bar = b % 4 === 0, x = Math.round((first + b * beat - left) / wide * w), tick = (bar ? 13 : 6) * scale;
-    g.fillStyle = bar ? '#c9d0ff38' : '#c9d0ff14';
-    g.fillRect(x, y, 1, h);
-    g.fillStyle = bar ? '#e4ebffab' : '#dce5ff61';
-    g.fillRect(x, y + h - tick, 1, tick);
+    screen.rect(x, y, 1, h, bar ? '#c9d0ff38' : '#c9d0ff14');
+    screen.rect(x, y + h - tick, 1, tick, bar ? '#e4ebffab' : '#dce5ff61');
   }
 }
 
@@ -726,14 +648,13 @@ function drawDeck(d: Deck, dt: number, y: number, w: number, h: number, scale: n
     const data = shape(lane.read(d.now, wide * lane.bpm / 240, set.clap, set.holdMs, set.length), set, playing);
     if (!deckFill.has(d)) deckFill.set(d, fuller());
     const fill = deckFill.get(d)!(data, d.lane ? riserAt(d.lane.builds, sound.currentTime, d.lane.bar).progress : 0, dt);
-    d.beads.step(dt, playing && !fresh && moved > 0 && moved < .25 && d.span === wide ? moved / wide * d.beads.width : 0, data, filled(set, fill), playing);
+    d.beads.step(dt, playing && !fresh && moved > 0 && moved < .25 && d.span === wide ? moved / wide * d.beads.width : 0, data, { ...filled(set, fill), still: true }, playing);
     d.span = wide;
-    paint(d.beads, data, y, w, h, d.beads.presence, set);
+    paint(d.beads, data, y, w, h, d.beads.presence, set, playing ? dt : 0);
     if (lane.first !== null) beatLines(lane.first, lane.beat, d.now - wide / 2, wide, y, w, h, scale, lane.stored ? 0 : LINE_LEAD);
   }
   if (document.body.classList.contains('bare')) return;   // F2 hides the playhead too
-  if (y) { g.fillStyle = '#45495b'; g.fillRect(0, y, w, 1); }
-  g.fillStyle = '#f5f6ff8c';
-  g.fillRect(Math.round(w / 2 - scale / 2), y, Math.max(1, Math.round(scale)), h);
+  if (y) screen.rect(0, y, w, 1, '#45495b');
+  screen.rect(Math.round(w / 2 - scale / 2), y, Math.max(1, Math.round(scale)), h, '#f5f6ff8c');
 }
 void document.fonts.ready.then(() => requestAnimationFrame(frame));

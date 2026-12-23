@@ -1,0 +1,36 @@
+# Builds the Mac app on every pull request, so its zip can be tried, and drafts
+# a release with it for every version tag (v0.1.0).
+name: Mac app
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+# GitHub has few Macs to lend. Only the newest build of a branch waits for one.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the build number is the number of commits
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Particle-Vis-mac
+          path: dist-app/Particle-Vis-mac.zip
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create "$GITHUB_REF_NAME" --draft --title "Particle Vis $GITHUB_REF_NAME" --generate-notes dist-app/Particle-Vis-mac.zip
+        env:
+          GH_TOKEN: ${{ github.token }}

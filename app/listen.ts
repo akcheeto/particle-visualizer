@@ -1,6 +1,7 @@
 // Turns a live stereo mix into the same measurements the visualizer takes from
 // separated stems. Everything looks only at sound that has already arrived.
 import { bandMeter, biquad, clapTracker, pitchByte, yin, PITCH_LOW, SPECTRUM_HZ } from '../src/spectrum';
+import { smooth } from '../src/particle-lane';
 
 export const RATE = 48000;
 export const HOP = RATE / SPECTRUM_HZ;         // samples per frame
@@ -11,7 +12,7 @@ const PAST = 21;                               // frames of history for what is 
 const hz = (bin: number) => bin * RATE / SIZE;
 
 /** Where each measurement sits in what the worker sends for one frame. */
-export const F = { Low: 0, Mid: 1, High: 2, Sub: 3, Kick: 4, Hit: 5, Clap: 6, Voice: 7, Pitch: 8, Loud: 9, Gain: 10, Riser: 11, Wave: 12 } as const;
+export const F = { Low: 0, Mid: 1, High: 2, Sub: 3, Kick: 4, Hit: 5, Clap: 6, Voice: 7, Pitch: 8, Loud: 9, Gain: 10, Riser: 11, Tones: 12, Clear: 13, Wave: 14 } as const;
 export const PACK = F.Wave + WAVE_PER_FRAME;
 
 /** One 4 ms frame. Levels are 0..255, `mid` without its drum hits, `clap` 0..1, `pitch` a pitch byte or 0. */
@@ -22,10 +23,16 @@ export interface Frame {
   clap: number;
   voice: number;   // mid level of whatever is carrying the tune
   pitch: number;
+  tones: number;   // level of the clear notes in the mids, whatever plays them
+  clear: number;   // how much of the mids they are, 0..1
   wave: Float32Array;   // low-passed waveform, WAVE_PER_FRAME samples
   loud: number;    // level before automatic gain, 0..1
   gain: number;    // the automatic gain
+  grain: () => Grain;
 }
+
+/** The last 21 ms: how much like noise the mids and highs are, 1 for noise and near 0 for a few harmonics, and the highs' power against the mids'. */
+export interface Grain { mid: number; high: number; balance: number }
 
 export function fft(SIZE: number) {
   const cos = new Float32Array(SIZE / 2), sin = new Float32Array(SIZE / 2), flip = new Uint16Array(SIZE);
@@ -203,6 +210,52 @@ function punchTracker() {
   };
 }
 
+/**
+ * How strongly notes sound, 0 to 1. `most` is the loudest they get close by, so
+ * a quiet intro counts as much as a loud lead, and `clear` keeps drums out.
+ */
+export const noteStrength = (tones: number, most: number, clear: number) => smooth((clear - .01) / .12) * Math.min(1, 1.3 * tones / (most + 1e-9));
+/** How far to either side `most` looks, in frames, and the least it can be as a part of the song's loudest notes. */
+export const NEARBY = 2 * SPECTRUM_HZ, FAINTEST = .02;
+
+// Notes are what lasts in the mids and stands out from the pitches around it.
+// Drums, noise and distortion last too short or are spread too evenly. It takes
+// `size` samples to tell neighbouring notes apart.
+function noteTracker(rate: number, seconds: number) {
+  const size = 512, from = Math.round(200 * size / rate), bins = Math.round(2700 * size / rate) - from + 1, LAST = 15, AROUND = 8;
+  const transform = fft(size), window = Float32Array.from({ length: size }, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * (i + .5) / size));
+  const re = new Float32Array(size), im = new Float32Array(size), held = new Float32Array(bins);
+  const past = Array.from({ length: LAST }, () => new Float32Array(bins)), sorted = new Float32Array(Math.max(LAST, 2 * AROUND + 1));
+  const up = 1 - Math.exp(-seconds / .045), down = 1 - Math.exp(-seconds / .195);
+  const now = { tones: 0, clear: 0 };
+  let head = 0, filled = 0;
+  const middle = (n: number, value: (i: number) => number) => {
+    for (let i = 0; i < n; i++) {
+      const v = value(i);
+      let j = i; while (j > 0 && sorted[j - 1] > v) { sorted[j] = sorted[j - 1]; j--; }
+      sorted[j] = v;
+    }
+    return sorted[n >> 1];
+  };
+  /** `x` holds the last `size` samples. */
+  const read = (x: Float32Array) => {
+    for (let i = 0; i < size; i++) { re[i] = x[i] * window[i]; im[i] = 0; }
+    transform(re, im);
+    let all = 0, lasting = 0, notes = 0;
+    for (let k = 0; k < bins; k++) { const v = past[head][k] = Math.hypot(re[k + from], im[k + from]); all += v * v; }
+    head = (head + 1) % LAST; filled = Math.min(LAST, filled + 1);
+    for (let k = 0; k < bins; k++) { held[k] = middle(filled, i => past[i][k]); lasting += held[k] ** 2; }
+    for (let k = 0; k < bins; k++) {
+      const first = Math.max(0, k - AROUND), near = middle(Math.min(bins, k + AROUND + 1) - first, i => held[first + i]);
+      notes += Math.max(0, held[k] - 1.6 * near) ** 2;
+    }
+    const tones = 255 * Math.sqrt(notes) / size, clear = notes / (Math.max(all, lasting) + 1e-9);
+    now.tones += (tones - now.tones) * (tones > now.tones ? up : down);
+    now.clear += (clear - now.clear) * (clear > now.clear ? up : down);
+  };
+  return { size, now, read };
+}
+
 export function listener() {
   const meter = bandMeter(RATE), sums = new Float32Array(5);
   const punch = punchTracker(), claps = clapTracker();
@@ -223,6 +276,7 @@ export function listener() {
   const lp1 = biquad('low', RATE, 2400, .541196), lp2 = biquad('low', RATE, 2400, 1.306563);
   const hp1 = biquad('high', RATE, 170, .541196), hp2 = biquad('high', RATE, 170, 1.306563);
   const tune = new Float32Array(pitchSpan), unlike = new Float32Array(Math.ceil(slow / PITCH_LOW) + 2);
+  const EVERY = 3, notes = noteTracker(slow, EVERY * HOP / RATE), long = new Float32Array(notes.size);
   let tick = 0, pitches = [0, 0, 0], pitch = 0;
 
   const loCut = 1 - Math.exp(-2 * Math.PI * 190 / RATE);
@@ -232,7 +286,7 @@ export function listener() {
   function push(x: Float32Array, at: number): Frame {
     // `x` is interleaved stereo. One frame of it starts at `at`.
     left.copyWithin(0, HOP); right.copyWithin(0, HOP);
-    tune.copyWithin(0, HOP / 6);
+    tune.copyWithin(0, HOP / 6); long.copyWithin(0, HOP / 6);
     let energy = 0;
     for (let i = 0; i < HOP; i++) { const a = x[at + 2 * i], b = x[at + 2 * i + 1]; energy += (a + b) ** 2 / 4; }
     const loud = Math.sqrt(energy / HOP);
@@ -247,6 +301,8 @@ export function listener() {
       const y = hp2(hp1(lp2(lp1(mono))));
       if (tick++ % 6 === 0) tune[pitchSpan - HOP / 6 + Math.floor(i / 6)] = y;
     }
+    long.set(tune.subarray(pitchSpan - HOP / 6), notes.size - HOP / 6);
+    if (frame % EVERY === 0) notes.read(long);
     meter.read(sums);
     const bands = [0, 1, 2, 4].map(b => Math.min(255, 255 * Math.sqrt(sums[b] / HOP)));
     const share = split(), kick = punch.read();
@@ -271,7 +327,8 @@ export function listener() {
       kick: real ? kick.level : 0, hit,
       clap: claps(bands[1] * share.hitMid, bands[2] * share.hitHigh),
       voice: bands[1] * share.voice, pitch: pitch ? pitchByte(2 ** pitch) : 0,
-      wave: shape, loud, gain,
+      tones: notes.now.tones, clear: notes.now.clear,
+      wave: shape, loud, gain, grain,
     };
   }
 
@@ -318,6 +375,17 @@ export function listener() {
     head = (head + 1) % PAST;
     return { hitMid: Math.sqrt(hitMid / (mid + 1e-12)), hitHigh: Math.sqrt(hitHigh / (high + 1e-12)), voice: Math.sqrt(voice / (mid + 1e-12)),
       steady: Math.sqrt(Math.max(0, 1 - hitMid / (mid + 1e-12))) };
+  }
+
+  /** Read from the last spectrum, so ask before the next frame is pushed. */
+  function grain(): Grain {
+    const range = (from: number, to: number) => {
+      let sum = 0, logs = 0, n = 0;
+      for (let k = Math.round(from * SIZE / RATE); k < Math.min(BINS, to * SIZE / RATE + 1); k++) { const p = total[k] ** 2 + 1e-12; sum += p; logs += Math.log(p); n++; }
+      return { power: sum, noise: Math.exp(logs / n) / (sum / n) };
+    };
+    const mid = range(300, 2600), high = range(3000, 10000);
+    return { mid: mid.noise, high: high.noise, balance: high.power / mid.power };
   }
 
   return { push, get gain() { return gain; } };

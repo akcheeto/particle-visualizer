@@ -103,6 +103,14 @@ const WIDEN = 3;
 /** How far a kick is stretched along the lane. In a roll it is drawn tighter, so each hit still shows a few cycles. */
 export const stretchOf = (length: number, gap: number) => Math.max(Math.min(1, length), Math.min(length * WIDEN, gap / .045));
 
+/** Where the `other` levels hold how strongly clear notes sound, whatever plays them. */
+export const NOTE = 5;
+/**
+ * Blue shows notes at least this strongly, however quiet they are beside the rest.
+ * No more than what `fuller` takes for a held melody, or notes would count there twice.
+ */
+export const NOTE_LIGHT = .7;
+
 /** What a lane needs from a recording. `claps` is traced from the drums when left out. */
 export type Heard = Pick<SongAudio, 'spectrum' | 'drumWave'> & { claps?: Float32Array };
 
@@ -167,6 +175,10 @@ export function laneData(c: Clip, song: Song, audio: Heard) {
     return smoothed;
   })();
   let pitchAge = Infinity;
+  // Null when the notes weren't measured.
+  let measured = false;
+  for (let j = NOTE; j < other.length && !measured; j += STRIDE) measured = other[j] > 0;
+  let note: number | null = null;
   const get = (id: ParamId, b: number) => evalLane(c.lanes[id], b, PARAM_DEFAULT[id]);
   // Mid, high and sub levels on a coarse grid behind the playhead, newest
   // first. A band is a trigger when it rises above what it has just been
@@ -272,13 +284,14 @@ export function laneData(c: Clip, song: Song, audio: Heard) {
       const gain = band === 0 ? low : band === 1 ? eq(get('mid', b)) * pass(900)
         : band === 2 ? eq(get('high', b)) * pass(6200) : eq(get('low', b)) * pass(45);
       const level = shownLevel(Math.sqrt(peak) * vol * gain * BALANCE[band] / loud);
-      if (probe) probe[band] = level;
+      const played = band === 1 && measured ? (other[at * STRIDE + NOTE] ?? 0) / 255 * clamp(inst * vol * gain) : 0;
+      if (probe) { probe[band] = level; if (band === 1 && measured) note = Math.max(note ?? 0, played); }
       else if (offset < 0) {
         // Read trigger history in seconds, even when the trigger is already
         // off-screen at high zoom. A paused preview ignores these drives.
         history[slot * 3 + band - 1] = level;
       } else {
-        strip[offset + band + (band === 3 ? row : 0)] = Math.round(255 * level);
+        strip[offset + band + (band === 3 ? row : 0)] = Math.round(255 * Math.max(level, NOTE_LIGHT * played));
       }
     }
   }
@@ -292,6 +305,7 @@ export function laneData(c: Clip, song: Song, audio: Heard) {
     formation.fill(0);
     voiced.fill(0);
     presence = slam = 0;
+    note = measured ? 0 : null;
     pitchAge = Infinity;
     const samples = Math.ceil(step * SPECTRUM_HZ * c.bpm / song.bpm);
     for (let j = 0; j < 2048; j++) measure((center + j - 1024) * step, j * 4, samples, length);
@@ -325,6 +339,8 @@ export function laneData(c: Clip, song: Song, audio: Heard) {
     }
     probe = null;
     pulse(now, (b, j) => recentLevels[j / 2 * 4 + b]);
+    // It sets how large and bright the blue grains are, so quiet notes count here too.
+    now[1] = Math.max(now[1], NOTE_LIGHT * (note ?? 0));
     formation[1] = Math.max(formation[1], .8 * smooth(now[1] / .4));
     // So does a bass line.
     formation[3] = Math.max(formation[3], .95 * smooth(now[0] / .3));
@@ -344,6 +360,6 @@ export function laneData(c: Clip, song: Song, audio: Heard) {
     if (total) for (let b = 0; b < 3; b++) resonance[b] /= 255 * total;
     // `origin` numbers the first texel on the arrangement, so a place in
     // the strip can be found again on a later frame after it has scrolled.
-    return { strip, span, fraction, hit, resonance, presence, formation, voiced, slam, now, origin: center - 1024 };
+    return { strip, span, fraction, hit, resonance, presence, formation, voiced, note, slam, now, origin: center - 1024 };
   };
 }

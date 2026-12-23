@@ -2,11 +2,13 @@
   "name": "particle-visualizer",
   "private": true,
   "version": "0.1.0",
-  "description": "A live particle visualizer for Windows that listens to any program's audio.",
+  "description": "A live particle visualizer for Windows and Mac that listens to any program's audio.",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "app": "node tools/build-app.mjs",
+    "mac": "node tools/build-mac.mjs",
+    "encode": "node tools/encode.mjs",
     "test": "node tools/test-particles.mjs",
     "check": "tsc --noEmit"
   },

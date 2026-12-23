@@ -19,6 +19,10 @@ export interface Feel {
   keep?: number;
   /** How hard the grains a kick gathered push apart when it lets go. 0 not at all, 1 is normal. */
   burst?: number;
+  /** Blue and purple grains fade as they come and go. Without it they are there or not from one step to the next. */
+  fade?: boolean;
+  /** A pause keeps the picture: every grain stays as bright as it was and drifts on. Without it they all even out to one dim level. */
+  still?: boolean;
   /** How many grains there are, against the number `reset` was given. Up to MOST. */
   amount?: number;
   /** Hold the kicks while the bass plays, and once it stops let them go from the playhead leftward. */
@@ -61,7 +65,9 @@ const RETURN = 5;                        // how firmly the water drifts back fro
 const GLIDE = .55;                       // how fast purple grains drift left, against the belt's speed
 const WIND = .75;                        // how far that drift follows the winding path, and the least purple moves at any slider setting
 const POKE = .22;                        // how far around the mouse grains feel it, in half heights
+const TRAIL = .13, GAP = .05;            // how far a kick after a silence thins out to the left, and how long a silence that is, in lanes
 const SHOVE = 40;                        // how hard the mouse pushes them away
+const FADE = .25;                        // seconds a blue or purple grain takes to come or go, when they fade
 const NODE = 10;                         // floats per grid node: three currents, then the crowding push for red and for the rest
 
 function lcg(seed: number) {
@@ -133,8 +139,15 @@ export function beadField(seed: number) {
   const appearance = new Float32Array(MAX_BEADS * BEAD_FLOATS);
   const out = new Float32Array(MAX_BEADS * BEAD_FLOATS);
   const order = new Uint16Array(MAX_BEADS);
+  // Where in the sound each grain took its light from when the music paused, and
+  // how much of a kick it was. `live` is how far it has gone back to its own place since.
+  const lightAt = new Float32Array(MAX_BEADS), heldAt = new Float32Array(MAX_BEADS);
+  let live = 1, shown = 0, paused = false;
   let visible = 0;
   const density = [-1, -1, -1];
+  // How much of each grain is there, and whether that is being kept.
+  const there = new Float32Array(MAX_BEADS);
+  let fading = false, fresh = true;
   const bands = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0];
   for (let i = 0; i < MAX_BEADS; i++) {
     const b = band[i] = bands[i % 10];
@@ -168,6 +181,8 @@ export function beadField(seed: number) {
   }
 
   // How far into the left quarter a grain stays on a kick before it drops off.
+  // How far left of its place in the sound each red grain floats, and how far it may.
+  const drift = new Float32Array(MAX_BEADS), astray = Float32Array.from({ length: MAX_BEADS }, (_, i) => ((i * .7548776662) % 1) ** 1.5);
   const hardy = Float32Array.from({ length: MAX_BEADS }, (_, i) => (i * .6180339887) % 1);
   const start = rand.mark();
   let count = 0, width = 1, columns = 0, base = 0, amount = 1;
@@ -180,20 +195,34 @@ export function beadField(seed: number) {
 
   // A stable subset of each colour. Changing one slider never rescatters
   // the other grains. The last vertices cover the earlier ones in WebGL.
-  function select(red: number, blue: number, purple: number) {
-    if (density[0] === red && density[1] === blue && density[2] === purple) return;
+  // With `fade`, the grains just added or left out are drawn part way for a moment.
+  function select(red: number, blue: number, purple: number, fade = false, dt = 0) {
+    const same = density[0] === red && density[1] === blue && density[2] === purple;
+    if (same && !fade && !fading) return;
+    // Start from what is on screen.
+    if (fade && !fading) { there.fill(0); for (let k = 0; k < visible; k++) there[order[k]] = 1; }
+    fading = fade;
     density[0] = red; density[1] = blue; density[2] = purple;
     visible = 0;
     for (const b of [1, 2, 0]) {
       // Red can go past its share: above 100% it draws on grains beyond the
       // amount, up to every red grain there is.
       let remaining = Math.round(count * (b === 0 ? .4 : .3) * density[b]);
-      for (let i = 0, end = b === 0 ? MAX_BEADS : count; i < end && remaining > 0; i++) {
+      const soft = fade && b !== 0;
+      for (let i = 0, end = b === 0 ? MAX_BEADS : count; i < end && (soft || remaining > 0); i++) {
         if (band[i] !== b) continue;
+        let kind = b;
+        if (soft) {
+          const u = there[i] = remaining > 0 ? Math.min(1, there[i] + dt / FADE) : Math.max(0, there[i] - dt / FADE);
+          remaining--;
+          if (!u) continue;
+          // The fade rides on the band number, which stays the nearest whole one.
+          kind = b + .4 * (1 - u * u * (3 - 2 * u));
+        } else remaining--;
         const src = i * BEAD_FLOATS, dest = visible * BEAD_FLOATS;
         for (let k = 3; k <= 6; k++) out[dest + k] = appearance[src + k];
+        out[dest + 4] = kind;
         order[visible++] = i;
-        remaining--;
       }
     }
   }
@@ -276,6 +305,7 @@ export function beadField(seed: number) {
     base = count = Math.min(BEADS, beads); amount = 1;
     width = 2 * aspect;
     density.fill(-1);
+    fresh = true;
     select(1, 1, 1);
     tick = 0;
     measure();
@@ -293,6 +323,7 @@ export function beadField(seed: number) {
     stir.fill(0); blast.fill(0); alive.fill(0);
     music = 1; pokeX = pokeY = NaN; coast = 0;
     rings.length = 0; ringSpeed = lastClap = 0; sinceRing = 1; middle = width / 2;
+    live = 1; shown = 0; paused = false;
     presence = activity = grasp = letting = voice = pitch = 0;
     pack();
   }
@@ -362,12 +393,33 @@ export function beadField(seed: number) {
     }
   }
 
+  // Each red grain near the end of a live kick listens a distance of its own past it, where there is no sound.
+  const past = (i: number) => {
+    const left = ending - x[i];
+    return band[i] === 0 && left >= 0 && left < thinning ? astray[i] * thinning : 0;
+  };
+  const soundAt = (i: number) => band[i] === 2 ? heardAt(Math.hypot(x[i] - middle, y[i])) : (x[i] + drift[i] + past(i)) / width;
   function pack() {
     for (let k = 0; k < visible; k++) {
       const i = order[k], o = k * BEAD_FLOATS;
       out[o] = x[i] / width; out[o + 1] = y[i]; out[o + 2] = held[i];
-      out[o + 7] = band[i] === 2 ? heardAt(Math.hypot(x[i] - middle, y[i])) : x[i] / width;
+      out[o + 7] = soundAt(i);
+      if (live < 1) {
+        out[o + 2] = heldAt[i] + (out[o + 2] - heldAt[i]) * live;
+        out[o + 7] = lightAt[i] + (out[o + 7] - lightAt[i]) * live;
+      }
     }
+  }
+  /** Keep the light of what is on screen from the moment of a pause, and give it back over a moment on play. */
+  function keepLight(still: boolean, playing: boolean, dt: number) {
+    if (still && !playing && shown > 0) {
+      if (!paused) for (let i = 0; i < MAX_BEADS; i++) {
+        const own = soundAt(i);
+        lightAt[i] = live < 1 ? lightAt[i] + (own - lightAt[i]) * live : own;
+        heldAt[i] = live < 1 ? heldAt[i] + (held[i] - heldAt[i]) * live : held[i];
+      }
+      paused = true; live = 0;
+    } else { paused = false; if (live < 1) live = still ? Math.min(1, live + dt / .4) : 1; }
   }
 
   // What the sound asks of each grain this frame, worked out once and then
@@ -380,6 +432,11 @@ export function beadField(seed: number) {
   // How high the grain's band reaches here, and how firmly that draws it in.
   const top = new Float32Array(MAX_BEADS), inward = new Float32Array(MAX_BEADS);
   const waveAt = new Float32Array(2048), crest = new Float32Array(2048);
+  // How near the start of a kick each column is, when nothing was drawn before it: 1 at the start, 0 further in.
+  const opening = new Float32Array(2048);
+  // Where a live kick breaks off, and over how much of the lane it thins out before that.
+  let ending = 0, thinning = 0;
+  let easing = 0;   // how much of its way a drifting grain goes in this step
 
   // Kicks come in small at the right and are at full height by the middle of
   // the lane. They keep it to the left, where they come apart instead.
@@ -405,6 +462,8 @@ export function beadField(seed: number) {
   const SWEEP = 2.6;   // lane widths a second
   /** The point of the kick waveforms in view that is nearest to a grain, from whichever side it lies. */
   function nearest(i: number, at: number, texel: number) {
+    at += drift[i] / texel;
+    let found = 0;
     const middle = Math.round(at / SPOT) * SPOT, tip = crest[Math.max(0, Math.min(2047, middle))] * depth[i] * (1 - .95 * gather), far = Math.ceil(WINDOW / texel);
     const py = Math.max(-tip, Math.min(tip, y[i]));
     let best = Infinity;
@@ -415,8 +474,10 @@ export function beadField(seed: number) {
       if (!(a === a) || !(b === b)) continue;
       const on = Math.max(Math.min(a, b), Math.min(Math.max(a, b), py)), part = a === b ? .5 : (on - a) / (b - a);
       const dx = (j + SPOT * part - at) * texel, d = dx * dx + (on - py) * (on - py);
-      if (d < best) { best = d; goalX[i] = x[i] + dx; goalY[i] = on; }
+      if (d < best) { best = d; goalX[i] = x[i] + dx; goalY[i] = on; found = j; }
     }
+    // A kick that breaks a silence has no straight edge: the grains it gathers there trail off to the left.
+    drift[i] += (TRAIL * width * astray[i] * opening[found] - drift[i]) * easing;
     return best < Infinity;
   }
 
@@ -432,7 +493,10 @@ export function beadField(seed: number) {
       density.fill(-1);
       measure();
     }
-    select(feel.red, feel.blue, feel.purple);
+    // Grains scattered afresh are simply there.
+    select(feel.red, feel.blue, feel.purple, feel.fade, fresh ? Infinity : dt);
+    fresh = false;
+    keepLight(!!feel.still, playing, dt);
     if (!count || !(dt > 0)) { pack(); return; }
     // The music lets go of the grains, and takes them back, over a moment
     // rather than at once. Paused, they keep their speed and float off on the
@@ -453,6 +517,7 @@ export function beadField(seed: number) {
     const tall = 1 + .1 * (boostY - 1), height = .78 * tall / 255, calm = 1 - .9 * keep;
     const ease = (from: number, to: number, time: number) => from + (to - from) * (1 - Math.exp(-dt / time));
     activity = ease(activity, playing ? 1 : 0, .115);
+    shown = feel.still ? Math.max(shown, activity) : activity;
     const idle = 1 - m;   // how far the music has let go, which is how much the mouse is felt
     // As a kick lets go of the grains it gathered, they push apart a little.
     const slam = lane.slam * m, shape = formation[0] * m;
@@ -461,6 +526,7 @@ export function beadField(seed: number) {
     else if (front !== Infinity) { front -= SWEEP * width * dt; if (front < -MARGIN) { front = Infinity; standing = 0; } }
     gather = slam > gather ? slam : ease(gather, slam, .03);
     letting *= Math.exp(-dt / .12);
+    if (paused) letting = grasp = 0;   // a pause isn't a kick letting go
     if (shape > grasp) grasp = shape;
     if (grasp > .1 && shape < .8 * grasp) { letting = Math.max(letting, grasp); grasp = 0; }
     for (let b = 0; b < 3; b++) { const now = lane.now[b] * m; alive[b] = ease(alive[b], now, now > alive[b] ? .05 : .3); }
@@ -505,6 +571,19 @@ export function beadField(seed: number) {
       const o = STRIP_ROW + j * 4;
       waveAt[j] = m > 0 && strip[o + 2] > 20 ? (strip[o] - strip[o + 1]) * height * taper((j - 1) / texels) : NaN;
     }
+    easing = 1 - Math.exp(-dt / .13);
+    for (let j = 0, since = 0, start = -1e4; j < 2048; j++) {
+      if (waveAt[j] === waveAt[j]) { if (since > GAP * 2046) start = j; since = 0; } else since++;
+      opening[j] = Math.max(0, 1 - (j - start) / (TRAIL * 2046));
+    }
+    // Live, a kick breaks off right of the present, where it hasn't been heard yet.
+    if (lane.playhead !== undefined) {
+      const present = Math.ceil(2046 * lane.playhead);
+      let j = 2047; while (j > present && waveAt[j] !== waveAt[j]) j--;
+      const seen = j > present && j < 2045;
+      if (seen) ending = (j - 1) / texels;
+      thinning = ease(thinning, seen ? Math.min(TRAIL * width, .8 * (j - present) / texels) : 0, .05);
+    } else thinning = 0;
     // The height of the waves around each point.
     for (let j = 0; j < 2048; j += 32) {
       let most = 0;
@@ -527,6 +606,7 @@ export function beadField(seed: number) {
         // A kick pulls on every red grain around it, toward whichever part
         // of its waveform is nearest. Near the left edge it loses them one by one.
         const kick = Math.max(formation[0] * m, slam);
+        if (kick <= .02) drift[i] *= Math.exp(-dt / .27);
         if (kick > .02 && px > DISSOLVE * width * hardy[i] && nearest(i, t, 1 / texels)) force = kick;
         // Once the bass stops, the kicks hold until the front reaches them.
         swept[i] = 0;
@@ -677,7 +757,7 @@ export function beadField(seed: number) {
       if (px < -MARGIN || px > width + MARGIN) {
         px += px < 0 ? span : -span;
         py = (2 * (b ? rand() : redRand()) - 1) * wall * border[i] * .94;
-        ux = uy = grip[i] = held[i] = 0;
+        ux = uy = grip[i] = held[i] = drift[i] = 0;
       }
       x[i] = px; y[i] = py; vx[i] = ux; vy[i] = uy;
     };
@@ -695,6 +775,8 @@ export function beadField(seed: number) {
     /** Eased 0..1: whether this track is sounding at the playhead. Unlit beads stay faintly visible while it is. */
     get presence() { return presence; },
     get activity() { return activity; },
+    /** The same for drawing: with `still`, a pause doesn't take the light away. */
+    get shown() { return shown; },
     reset, step, poke,
   };
 }
