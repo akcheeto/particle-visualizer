@@ -2,6 +2,8 @@ import { BEAD_FLOATS, MAX_BEADS } from './beads';
 
 // The beads are simulated on the CPU (see beads.ts). This only lights and
 // draws them. Brightness still comes from the sound under each bead.
+// How far ahead and behind a grain may listen, in parts of the lane.
+const AHEAD = '.12', BEHIND = '.02';
 const vertex = `#version 300 es
 precision highp float;
 in vec4 bead;   // x across the lane, y, strength of attraction, size in pixels
@@ -15,8 +17,15 @@ out vec4 color;
 void main() {
   int band = int(kind.x + .5);
   float u = (kind.w * 2046. + 1.5 + fraction) / 2048.;
-  vec4 spec = texture(envelope, vec2(u, .25));
-  vec4 trace = texture(envelope, vec2(u, .75));
+  // Where a sound starts or stops there is never a straight edge. Each grain
+  // listens at a distance of its own, mostly a little way ahead, so the color
+  // drifts out to the left in single grains and lit and dim ones mix. It adds
+  // no light, it only moves it. A kick's own waveform stays where it is.
+  float far = fract(kind.y*91.7 + bead.w*37.3);
+  float near = clamp(u + ${AHEAD}*pow(far, 1.5) - ${BEHIND}, .001, .999);
+  vec4 spec = texture(envelope, vec2(near, .25));
+  vec4 trace = texture(envelope, vec2(near, .75));
+  float wave = texture(envelope, vec2(u, .75)).b;
   float amp = spec[band];
   gl_Position = vec4(2.*bead.x - 1., bead.y, 0., 1.);
   float beat = mix(.5, now[band], activity);
@@ -26,17 +35,8 @@ void main() {
   // grain is a fuller red, blue or purple, and no paler than that.
   vec3 tint = band == 0 ? vec3(1.,.055,.09) : band == 1 ? vec3(.055,.46,1.) : vec3(.58,.16,.98);
   float light = pow(amp,.78) * smoothstep(.01,.14,amp);
-  // Where sound starts after a silence, its color spreads a little way back
-  // into the dim grains before it. Each grain looks its own distance ahead,
-  // so lit and dim ones mix and thin out instead of meeting at an edge.
-  float quiet = 1. - smoothstep(.03,.2,max(spec.r, max(spec.g, spec.b)));
-  if (quiet > 0.) {
-    float far = fract(kind.y*91.7 + bead.w*37.3);
-    float ahead = max(texture(envelope, vec2(min(u + .13*far*far, .999), .25))[band], .7*texture(envelope, vec2(max(u - .07*far*far, .001), .25))[band]);
-    light = max(light, quiet * (1. - .55*far) * pow(ahead,.78) * smoothstep(.01,.14,ahead));
-  }
   // Each color answers to its own range and nothing else.
-  if (band == 0) light = max(light, max(1.4*trace.b*bead.z, .8*trace.a));
+  if (band == 0) light = max(light, max(1.4*wave*bead.z, .8*trace.a));
   else light *= 1.3 + .28*bead.z;
   // While a kick's waveform is up, the red that isn't part of it steps back.
   if (band == 0) light *= mix(1., .22 + .9*smoothstep(.2,.8,bead.z), kick*min(1., 2.*trace.b));

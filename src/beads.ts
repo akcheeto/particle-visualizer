@@ -65,6 +65,7 @@ const RETURN = 5;                        // how firmly the water drifts back fro
 const GLIDE = .55;                       // how fast purple grains drift left, against the belt's speed
 const WIND = .75;                        // how far that drift follows the winding path, and the least purple moves at any slider setting
 const POKE = .22;                        // how far around the mouse grains feel it, in half heights
+const TRAIL = .13, GAP = .05;            // how far a kick after a silence thins out to the left, and how long a silence that is, in lanes
 const SHOVE = 40;                        // how hard the mouse pushes them away
 const FADE = .25;                        // seconds a blue or purple grain takes to come or go, when they fade
 const NODE = 10;                         // floats per grid node: three currents, then the crowding push for red and for the rest
@@ -180,6 +181,8 @@ export function beadField(seed: number) {
   }
 
   // How far into the left quarter a grain stays on a kick before it drops off.
+  // How far left of its place in the sound each red grain floats, and how far it may.
+  const drift = new Float32Array(MAX_BEADS), astray = Float32Array.from({ length: MAX_BEADS }, (_, i) => ((i * .7548776662) % 1) ** 1.5);
   const hardy = Float32Array.from({ length: MAX_BEADS }, (_, i) => (i * .6180339887) % 1);
   const start = rand.mark();
   let count = 0, width = 1, columns = 0, base = 0, amount = 1;
@@ -390,7 +393,7 @@ export function beadField(seed: number) {
     }
   }
 
-  const soundAt = (i: number) => band[i] === 2 ? heardAt(Math.hypot(x[i] - middle, y[i])) : x[i] / width;
+  const soundAt = (i: number) => band[i] === 2 ? heardAt(Math.hypot(x[i] - middle, y[i])) : (x[i] + drift[i]) / width;
   function pack() {
     for (let k = 0; k < visible; k++) {
       const i = order[k], o = k * BEAD_FLOATS;
@@ -424,6 +427,9 @@ export function beadField(seed: number) {
   // How high the grain's band reaches here, and how firmly that draws it in.
   const top = new Float32Array(MAX_BEADS), inward = new Float32Array(MAX_BEADS);
   const waveAt = new Float32Array(2048), crest = new Float32Array(2048);
+  // How near the start of a kick each column is, when nothing was drawn before it: 1 at the start, 0 further in.
+  const opening = new Float32Array(2048);
+  let easing = 0;   // how much of its way a drifting grain goes in this step
 
   // Kicks come in small at the right and are at full height by the middle of
   // the lane. They keep it to the left, where they come apart instead.
@@ -449,6 +455,8 @@ export function beadField(seed: number) {
   const SWEEP = 2.6;   // lane widths a second
   /** The point of the kick waveforms in view that is nearest to a grain, from whichever side it lies. */
   function nearest(i: number, at: number, texel: number) {
+    at += drift[i] / texel;
+    let found = 0;
     const middle = Math.round(at / SPOT) * SPOT, tip = crest[Math.max(0, Math.min(2047, middle))] * depth[i] * (1 - .95 * gather), far = Math.ceil(WINDOW / texel);
     const py = Math.max(-tip, Math.min(tip, y[i]));
     let best = Infinity;
@@ -459,8 +467,10 @@ export function beadField(seed: number) {
       if (!(a === a) || !(b === b)) continue;
       const on = Math.max(Math.min(a, b), Math.min(Math.max(a, b), py)), part = a === b ? .5 : (on - a) / (b - a);
       const dx = (j + SPOT * part - at) * texel, d = dx * dx + (on - py) * (on - py);
-      if (d < best) { best = d; goalX[i] = x[i] + dx; goalY[i] = on; }
+      if (d < best) { best = d; goalX[i] = x[i] + dx; goalY[i] = on; found = j; }
     }
+    // A kick that breaks a silence has no straight edge: the grains it gathers there trail off to the left.
+    drift[i] += (TRAIL * width * astray[i] * opening[found] - drift[i]) * easing;
     return best < Infinity;
   }
 
@@ -554,6 +564,11 @@ export function beadField(seed: number) {
       const o = STRIP_ROW + j * 4;
       waveAt[j] = m > 0 && strip[o + 2] > 20 ? (strip[o] - strip[o + 1]) * height * taper((j - 1) / texels) : NaN;
     }
+    easing = 1 - Math.exp(-dt / .13);
+    for (let j = 0, since = 0, start = -1e4; j < 2048; j++) {
+      if (waveAt[j] === waveAt[j]) { if (since > GAP * 2046) start = j; since = 0; } else since++;
+      opening[j] = Math.max(0, 1 - (j - start) / (TRAIL * 2046));
+    }
     // The height of the waves around each point.
     for (let j = 0; j < 2048; j += 32) {
       let most = 0;
@@ -576,6 +591,7 @@ export function beadField(seed: number) {
         // A kick pulls on every red grain around it, toward whichever part
         // of its waveform is nearest. Near the left edge it loses them one by one.
         const kick = Math.max(formation[0] * m, slam);
+        if (kick <= .02) drift[i] *= Math.exp(-dt / .27);
         if (kick > .02 && px > DISSOLVE * width * hardy[i] && nearest(i, t, 1 / texels)) force = kick;
         // Once the bass stops, the kicks hold until the front reaches them.
         swept[i] = 0;
@@ -726,7 +742,7 @@ export function beadField(seed: number) {
       if (px < -MARGIN || px > width + MARGIN) {
         px += px < 0 ? span : -span;
         py = (2 * (b ? rand() : redRand()) - 1) * wall * border[i] * .94;
-        ux = uy = grip[i] = held[i] = 0;
+        ux = uy = grip[i] = held[i] = drift[i] = 0;
       }
       x[i] = px; y[i] = py; vx[i] = ux; vy[i] = uy;
     };
