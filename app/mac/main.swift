@@ -8,7 +8,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
   private var window: NSWindow!
   private var view: WKWebView!
   private var awake: NSObjectProtocol?   // keeps the screen on while it is filled
-  private var busy: NSObjectProtocol?    // keeps macOS from slowing the program down
   private var asked: String?             // a song to open, until the page is there to hear of it
   private var ready = false
 
@@ -23,11 +22,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
       return
     }
     buildMenu()
-    // Behind other windows, sound still has to be played and listened to.
-    busy = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Sound")
 
     let config = WKWebViewConfiguration()
-    config.preferences.inactiveSchedulingPolicy = .none
     config.mediaTypesRequiringUserActionForPlayback = []   // songs start without a click first
     config.userContentController.add(self, name: "fullScreen")
     config.userContentController.add(self, name: "ready")
