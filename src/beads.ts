@@ -393,7 +393,12 @@ export function beadField(seed: number) {
     }
   }
 
-  const soundAt = (i: number) => band[i] === 2 ? heardAt(Math.hypot(x[i] - middle, y[i])) : (x[i] + drift[i]) / width;
+  // Each red grain near the end of a live kick listens a distance of its own past it, where there is no sound.
+  const past = (i: number) => {
+    const left = ending - x[i];
+    return band[i] === 0 && left >= 0 && left < thinning ? astray[i] * thinning : 0;
+  };
+  const soundAt = (i: number) => band[i] === 2 ? heardAt(Math.hypot(x[i] - middle, y[i])) : (x[i] + drift[i] + past(i)) / width;
   function pack() {
     for (let k = 0; k < visible; k++) {
       const i = order[k], o = k * BEAD_FLOATS;
@@ -428,8 +433,9 @@ export function beadField(seed: number) {
   const top = new Float32Array(MAX_BEADS), inward = new Float32Array(MAX_BEADS);
   const waveAt = new Float32Array(2048), crest = new Float32Array(2048);
   // How near the start of a kick each column is, when nothing was drawn before it: 1 at the start, 0 further in.
-  // Live, a kick also breaks off right of the present, where it hasn't been heard yet. There it is -1 at the end.
   const opening = new Float32Array(2048);
+  // Where a live kick breaks off, and over how much of the lane it thins out before that.
+  let ending = 0, thinning = 0;
   let easing = 0;   // how much of its way a drifting grain goes in this step
 
   // Kicks come in small at the right and are at full height by the middle of
@@ -470,8 +476,7 @@ export function beadField(seed: number) {
       const dx = (j + SPOT * part - at) * texel, d = dx * dx + (on - py) * (on - py);
       if (d < best) { best = d; goalX[i] = x[i] + dx; goalY[i] = on; found = j; }
     }
-    // A kick that breaks a silence has no straight edge: the grains it gathers there trail off to the left,
-    // and to the right where live sound breaks off.
+    // A kick that breaks a silence has no straight edge: the grains it gathers there trail off to the left.
     drift[i] += (TRAIL * width * astray[i] * opening[found] - drift[i]) * easing;
     return best < Infinity;
   }
@@ -571,12 +576,14 @@ export function beadField(seed: number) {
       if (waveAt[j] === waveAt[j]) { if (since > GAP * 2046) start = j; since = 0; } else since++;
       opening[j] = Math.max(0, 1 - (j - start) / (TRAIL * 2046));
     }
-    // Close to the right edge any break counts, as the rest of the gap is out of view.
-    if (lane.playhead !== undefined) for (let j = 2047, since = 0, gap = 3, end = 1e4; j > 2046 * lane.playhead; j--) {
-      if (waveAt[j] === waveAt[j]) { if (since > gap) end = j; since = 0; gap = GAP * 2046; } else since++;
-      const near = 1 - (end - j) / (TRAIL * 2046);
-      if (end < 2048 && near > opening[j]) opening[j] = -near;
-    }
+    // Live, a kick breaks off right of the present, where it hasn't been heard yet.
+    if (lane.playhead !== undefined) {
+      const present = Math.ceil(2046 * lane.playhead);
+      let j = 2047; while (j > present && waveAt[j] !== waveAt[j]) j--;
+      const seen = j > present && j < 2045;
+      if (seen) ending = (j - 1) / texels;
+      thinning = ease(thinning, seen ? Math.min(TRAIL * width, .8 * (j - present) / texels) : 0, .05);
+    } else thinning = 0;
     // The height of the waves around each point.
     for (let j = 0; j < 2048; j += 32) {
       let most = 0;
