@@ -236,17 +236,20 @@ try {
   }
   // A kick after a silence thins out to its left. One that follows another keeps its place, so kicks in a row stay one line.
   {
-    const trailed = joined => {
+    const trailed = (joined, live = false) => {
       const f = beadField(3); f.reset(3000, 1280 / 360, wallAt(1));
       for (let k = 0; k < 60; k++) {
         const data = structuredClone(pulse(.35, bars));
         if (joined) for (let o = 2048 * 4; o < 2048 * 8; o += 4) data.strip[o + 2] = 200;
+        // Live, nothing has been heard yet a little way right of the present.
+        if (live) { data.playhead = .6; for (let o = 2048 * 4 + 1500 * 4; o < 2048 * 8; o += 4) data.strip[o + 2] = 0; }
         f.step(dt, 0, data, feel);
       }
-      return Array.from({ length: f.visible }, (_, k) => k * BEAD_FLOATS).filter(o => f.out[o + 4] === 0 && f.out[o + 7] - f.out[o] > .01).length;
+      return Array.from({ length: f.visible }, (_, k) => k * BEAD_FLOATS).filter(o => f.out[o + 4] === 0 && (live ? f.out[o] - f.out[o + 7] : f.out[o + 7] - f.out[o]) > .01).length;
     };
     assert.ok(trailed(false) > 50, 'a lone kick trails off: ' + trailed(false));
     assert.equal(trailed(true), 0, 'a kick in a row does not');
+    assert.ok(trailed(true, true) > 50, 'live, the end of what was heard trails off to the right: ' + trailed(true, true));
   }
   // Purple drifts left and winds up and down whatever the sliders say.
   {
