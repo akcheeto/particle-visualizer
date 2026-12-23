@@ -105,8 +105,11 @@ export const stretchOf = (length: number, gap: number) => Math.max(Math.min(1, l
 
 /** Where the `other` levels hold how strongly clear notes sound, whatever plays them. */
 export const NOTE = 5;
-/** Blue shows notes at least this brightly, however quiet they are beside the rest. */
-export const NOTE_LIGHT = .8;
+/**
+ * Blue shows notes at least this strongly, however quiet they are beside the rest.
+ * No more than what `fuller` takes for a held melody, or notes would count there twice.
+ */
+export const NOTE_LIGHT = .7;
 
 /** What a lane needs from a recording. `claps` is traced from the drums when left out. */
 export type Heard = Pick<SongAudio, 'spectrum' | 'drumWave'> & { claps?: Float32Array };
@@ -336,7 +339,9 @@ export function laneData(c: Clip, song: Song, audio: Heard) {
     }
     probe = null;
     pulse(now, (b, j) => recentLevels[j / 2 * 4 + b]);
-    formation[1] = Math.max(formation[1], .8 * smooth(Math.max(now[1], NOTE_LIGHT * (note ?? 0)) / .4));
+    // It sets how large and bright the blue grains are, so quiet notes count here too.
+    now[1] = Math.max(now[1], NOTE_LIGHT * (note ?? 0));
+    formation[1] = Math.max(formation[1], .8 * smooth(now[1] / .4));
     // So does a bass line.
     formation[3] = Math.max(formation[3], .95 * smooth(now[0] / .3));
     const fraction = time / step - center;

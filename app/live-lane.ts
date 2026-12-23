@@ -228,7 +228,8 @@ export function liveLane() {
     // The tune keeps its shape for as long as it sounds, not only as it starts.
     const note: number = has(head) ? noted[head & MASK] : 0;
     pulse(now3, (b, j) => has(head - j) ? level(b, head - j, 0) : 0);
-    formation[1] = Math.max(formation[1], .8 * smooth(Math.max(now3[1], NOTE_LIGHT * note) / .4));
+    now3[1] = Math.max(now3[1], NOTE_LIGHT * note);
+    formation[1] = Math.max(formation[1], .8 * smooth(now3[1] / .4));
     // So does a bass line.
     formation[3] = Math.max(formation[3], .95 * smooth(now3[0] / .3));
     const fraction = now / step - center, reach = Math.min(here, .32 / step);
