@@ -15,7 +15,7 @@
 // its name, a u16 version and a u16 0. So the first few hundred bytes of a
 // file say which parts of it are out of date, and only those are made again.
 // These come next, all of them zlib-compressed:
-//   MLOW MSUB MKIK MMID MHIG MTUN MPIT
+//   MLOW MSUB MKIK MMID MHIG MTUN MPIT MNOT
 //         a byte for each frame, as the change from the frame before
 //   MCLP  a u16 for each frame, 0 to 65535, as the change from the frame before
 //   MWAV  the kicks' waveform, only where the lane can draw it
@@ -26,7 +26,7 @@
 //         place of those in MKIK, if MWAV holds the waveform at every one of them.
 // Other programs may add sections of their own. They are skipped here, and
 // kept, with their versions, when the rest is made again.
-import type { Heard } from '../src/particle-lane';
+import { NOTE, type Heard } from '../src/particle-lane';
 import type { Sound } from './riser';
 import { SPECTRUM_HZ, SPECTRUM_STRIDE as STRIDE } from '../src/spectrum';
 import { WAVE_PER_FRAME } from './listen';
@@ -38,7 +38,7 @@ import { WAVE_PER_FRAME } from './listen';
  * follows the kicks in MKIK, so raise them together. A section laid out in
  * another way needs a new name instead.
  */
-export const VERSIONS = { MLOW: 1, MSUB: 1, MKIK: 1, MMID: 1, MHIG: 3, MTUN: 1, MPIT: 1, MCLP: 2, MWAV: 1, MRIS: 1 };
+export const VERSIONS = { MLOW: 1, MSUB: 1, MKIK: 1, MMID: 1, MHIG: 3, MTUN: 1, MPIT: 1, MNOT: 1, MCLP: 2, MWAV: 1, MRIS: 1 };
 type Name = keyof typeof VERSIONS;
 const NAMES = Object.keys(VERSIONS) as Name[];
 
@@ -51,7 +51,7 @@ export interface Kicks { levels: Uint8Array<ArrayBuffer>; version: number }
 const MAGIC = 0x31535650, HEADER = 32, AUDIO_HASH = 1;   // 'PVS1'
 /** Where each section's bytes sit in what was heard. */
 const LEVELS = [['MLOW', 'drums', 0], ['MSUB', 'drums', 4], ['MKIK', 'drums', 3], ['MMID', 'other', 1], ['MHIG', 'other', 2],
-  ['MTUN', 'vocals', 1], ['MPIT', 'vocals', 5]] as const;
+  ['MTUN', 'vocals', 1], ['MPIT', 'vocals', 5], ['MNOT', 'other', NOTE]] as const;
 const RISING = ['low', 'high', 'bright', 'noise'] as const;
 /** The longest a kick's waveform is drawn at any slider setting, in frames: .42 s stretched by no less than .75. */
 const LONGEST = Math.ceil(.57 * SPECTRUM_HZ);
@@ -226,11 +226,14 @@ export async function unpack(data: ArrayBuffer): Promise<Saved | null> {
     const file = open(data);
     if (!file || !(file.seconds > 0)) return null;
     const { frames, seconds, sections } = file, found = {} as Record<Name, Uint8Array<ArrayBuffer>>;
-    if (NAMES.some(name => !sections.has(name))) return null;
-    await Promise.all(NAMES.map(async name => { found[name] = await through(sections.get(name)!.body, new DecompressionStream('deflate')); }));
+    // A file from before notes were measured is shown without them.
+    const there = NAMES.filter(name => sections.has(name));
+    if (NAMES.some(name => name !== 'MNOT' && !sections.has(name))) return null;
+    await Promise.all(there.map(async name => { found[name] = await through(sections.get(name)!.body, new DecompressionStream('deflate')); }));
 
     const spectrum = { drums: new Uint8Array(frames * STRIDE), bass: new Uint8Array(0), vocals: new Uint8Array(frames * STRIDE), other: new Uint8Array(frames * STRIDE) };
     for (const [name, stem, channel] of LEVELS) {
+      if (!there.includes(name)) continue;
       const from = summed(found[name]), to = spectrum[stem];
       if (from.length !== frames) return null;
       for (let j = 0; j < frames; j++) to[j * STRIDE + channel] = from[j];

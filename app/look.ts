@@ -30,17 +30,17 @@ export type Settings = ReturnType<typeof settings>;
 // A held melody fills the screen, even where the track itself is thin: a
 // voice, more so the higher it sings, a lead synth that hangs on, and a
 // build-up. More blue and purple grains come out while it lasts.
-//   fill = 0.7 * voice * (0.4 + 0.6 * height) + 2.5 * max(0, held - 0.7) + build
-// voice is how clearly something is sung (0 to 1), height where its pitch sits
+//   fill = 0.7 * note * (0.4 + 0.6 * height) + 2.5 * max(0, held - 0.7) + build
+// note is how strongly clear notes sound, sung or played (0 to 1), height where its pitch sits
 // among the song's recent notes (0 lowest, 1 highest), held the mid range
 // averaged over the last second or two (0 to 1), build how far a build-up has got.
 export function fuller() {
   let held = 0, fill = 0;
-  return (data: Data, build: number, dt: number) => {
+  return (data: Pick<Data, 'now' | 'voiced' | 'note'>, build: number, dt: number) => {
     const ease = (from: number, to: number, up: number, down: number) => from + (to - from) * (1 - Math.exp(-dt / (to > from ? up : down)));
     held = ease(held, data.now[1], .5, 2);
-    const voice = data.voiced[0], height = (data.voiced[1] + 1) / 2;
-    const want = Math.min(1, .7 * voice * (.4 + .6 * height) + 2.5 * Math.max(0, held - .7) + build);
+    const note = data.note ?? data.voiced[0], height = Math.max(data.note === null ? 0 : 2 / 3, (data.voiced[1] + 1) / 2);
+    const want = Math.min(1, .7 * note * (.4 + .6 * height) + 2.5 * Math.max(0, held - .7) + build);
     return fill = ease(fill, want, .5, 1.5);
   };
 }
@@ -50,11 +50,12 @@ export function filled(set: Settings, fill: number, melody = 0, most = 1.5) {
   return { ...set.feel, keep: set.keep, blue: Math.min(1, set.feel.blue * (1 + most * Math.max(more, melody))), purple: Math.min(1, set.feel.purple * (1 + .8 * more)) };
 }
 
-export interface Data { now: Float32Array; formation: Float32Array; voiced: Float32Array; slam: number; strip: Uint8Array; fraction: number }
+export interface Data { now: Float32Array; formation: Float32Array; voiced: Float32Array; note: number | null; slam: number; strip: Uint8Array; fraction: number }
 /** Persistence at its ends: at 0 no shape forms, at 100 they all stand for good. */
 export function shape<T extends Data>(data: T, { form, keep }: Settings, playing: boolean): T {
   for (let b = 0; b < 4; b++) data.formation[b] = Math.max(data.formation[b] * form, playing ? keep : 0);
   data.voiced[0] *= form;
+  if (data.note !== null) data.note *= form;
   data.slam *= 1 - keep;
   return data;
 }

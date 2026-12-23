@@ -1,18 +1,21 @@
 // The live counterpart of particle-lane.ts. It keeps the last half minute of
 // measurements and lays them out as the strip the beads read, with the present
 // at `playhead` and older sound to the left of it.
-import { BALANCE, clamp, CRUSH, crushing, FADE, HIT_WINDOW, kickTiming, pulse, release, shownLevel, smooth, stretchOf } from '../src/particle-lane';
+import { BALANCE, clamp, CRUSH, crushing, FADE, HIT_WINDOW, kickTiming, NOTE_LIGHT, pulse, release, shownLevel, smooth, stretchOf } from '../src/particle-lane';
 import { SPECTRUM_HZ } from '../src/spectrum';
 import { gridOf, hitsOf, type Grid } from './grid';
-import { F, PACK, WAVE_PER_FRAME } from './listen';
+import { F, FAINTEST, NEARBY, noteStrength, PACK, WAVE_PER_FRAME } from './listen';
 
 const CAP = 8192, MASK = CAP - 1;
 const WAVE_HZ = SPECTRUM_HZ * WAVE_PER_FRAME;
 const SILENT = .0004;
+const NEAR_FADE = Math.exp(-1 / NEARBY), TOP_FADE = Math.exp(-1 / (60 * SPECTRUM_HZ));
 
 export function liveLane() {
   const bands = [0, 1, 2, 3].map(() => new Float32Array(CAP));   // low, mid, high, sub
-  const onset = new Float32Array(CAP), clap = new Float32Array(CAP), sung = new Float32Array(CAP);
+  const onset = new Float32Array(CAP), clap = new Float32Array(CAP), sung = new Float32Array(CAP), noted = new Float32Array(CAP);
+  // The loudest notes of the last few seconds, and of the last minute or so.
+  let near = 0, top = 0;
   const pitch = new Uint8Array(CAP), kickAt = new Int32Array(CAP).fill(-100000), usualGap = new Float32Array(CAP).fill(1e3);
   const gaps: number[] = [];
   const wave = new Float32Array(CAP * WAVE_PER_FRAME);
@@ -80,6 +83,10 @@ export function liveLane() {
       // grace for the consonants in between.
       const tune = data[o + F.Voice] / 255 * Math.max(0, 1 - sincePitch / 40);
       sung[j] = 1 - Math.exp(-tune * 9);
+      // What comes next isn't known, so the loudest notes close by fade out of memory instead.
+      const tones = data[o + F.Tones];
+      near = Math.max(tones, near * NEAR_FADE); top = Math.max(tones, top * TOP_FADE);
+      noted[j] = noteStrength(tones, Math.max(near, FAINTEST * top), data[o + F.Clear]);
       if (p) { heard[p]++; notes++; }
       quiet = data[o + F.Loud] < SILENT ? quiet + 1 : 0;
       riser = data[o + F.Riser];
@@ -159,7 +166,7 @@ export function liveLane() {
       // before it there, so the lane carries on instead of going dark.
       const seen = at > head ? 2 * head - at : at;
       if (has(seen)) {
-        for (let b = 0; b < 3; b++) strip[o + b] = Math.round(255 * level(b, seen, samples));
+        for (let b = 0; b < 3; b++) strip[o + b] = Math.round(255 * Math.max(level(b, seen, samples), b === 1 ? NOTE_LIGHT * noted[seen & MASK] : 0));
         strip[row + o + 3] = Math.round(255 * level(3, seen, samples));
         strip[row * 2 + o] = Math.round(255 * sung[seen & MASK]);
       }
@@ -219,8 +226,9 @@ export function liveLane() {
     }
 
     // The tune keeps its shape for as long as it sounds, not only as it starts.
+    const note: number = has(head) ? noted[head & MASK] : 0;
     pulse(now3, (b, j) => has(head - j) ? level(b, head - j, 0) : 0);
-    formation[1] = Math.max(formation[1], .8 * smooth(now3[1] / .4));
+    formation[1] = Math.max(formation[1], .8 * smooth(Math.max(now3[1], NOTE_LIGHT * note) / .4));
     // So does a bass line.
     formation[3] = Math.max(formation[3], .95 * smooth(now3[0] / .3));
     const fraction = now / step - center, reach = Math.min(here, .32 / step);
@@ -232,7 +240,7 @@ export function liveLane() {
     }
     if (total) for (let b = 0; b < 3; b++) resonance[b] /= 255 * total;
     const presence = quiet < SPECTRUM_HZ ? 1 : 0;
-    return { strip, span, fraction, hit, resonance, presence, formation, voiced, slam, now: now3, origin: center - here, playhead };
+    return { strip, span, fraction, hit, resonance, presence, formation, voiced, note: note as number | null, slam, now: now3, origin: center - here, playhead };
   }
 
   return {

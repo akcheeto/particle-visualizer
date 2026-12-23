@@ -24,6 +24,7 @@ self.onmessage = async ({ data: url }: MessageEvent<string>) => {
       for (let f = 0; f < frames; f++) {
         const m = ear.push(samples, f * HOP * 2), { high, clap } = gate(m);
         out.set([m.low, m.mid, high, m.sub, m.kick, m.hit, clap, m.voice, m.pitch, m.loud, m.gain], f * PACK);
+        out[f * PACK + F.Tones] = m.tones; out[f * PACK + F.Clear] = m.clear;
         build(samples, f * HOP * 2, HOP, sound => { riser = track(sound); });
         out[f * PACK + F.Riser] = riser;
         out.set(m.wave, (f + 1) * PACK - m.wave.length);

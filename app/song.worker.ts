@@ -1,8 +1,9 @@
 import { analyzeSpectrum, SPECTRUM_STRIDE as STRIDE } from '../src/spectrum';
 import { dropSyllables, flattenWords } from './claps';
+import { NOTE } from '../src/particle-lane';
 import { riserEar, type Sound } from './riser';
 import { pack, type Fresh, type Kicks } from './saved';
-import { HOP, listener, RATE, WAVE_PER_FRAME, WAVE_STEP } from './listen';
+import { FAINTEST, HOP, listener, NEARBY, noteStrength, RATE, WAVE_PER_FRAME, WAVE_STEP } from './listen';
 
 // Measures a whole song before it plays, so the lane can show what is coming.
 // Run it on its own (tools/encode.mjs) and it measures without a page.
@@ -28,6 +29,22 @@ function waveOf(l: Float32Array, r: Float32Array) {
   return out;
 }
 
+/** The highest value within `reach` to either side of each one. */
+function highest(values: Float32Array, reach: number) {
+  const out = new Float32Array(values.length), line: number[] = [];   // where the highest so far are, falling
+  let first = 0;
+  for (let j = 0; j < values.length + reach; j++) {
+    if (j < values.length) {
+      while (line.length > first && values[line[line.length - 1]] <= values[j]) line.pop();
+      line.push(j);
+    }
+    if (j < reach) continue;
+    while (line[first] < j - 2 * reach) first++;
+    out[j - reach] = values[line[first]];
+  }
+  return out;
+}
+
 /** A finished mix has no stems. Listen to it the way the app listens to live sound. */
 function wholeMix(l: Float32Array, r: Float32Array): Measured {
   const ear = listener(), frames = Math.floor(l.length / HOP), block = new Float32Array(HOP * 2);
@@ -48,6 +65,7 @@ function wholeMix(l: Float32Array, r: Float32Array): Measured {
 
   const spectrum = new Uint8Array(frames * STRIDE), tune = new Uint8Array(frames * STRIDE), rest = new Uint8Array(frames * STRIDE);
   const claps = new Float32Array(frames), drumWave = new Int16Array(frames * WAVE_PER_FRAME);
+  const tones = new Float32Array(frames), clear = new Float32Array(frames);
   let since = 1000;
   for (let f = 0; f < frames; f++) {
     const m = at(f), o = f * STRIDE;
@@ -56,10 +74,14 @@ function wholeMix(l: Float32Array, r: Float32Array): Measured {
     rest[o + 1] = m.mid; rest[o + 2] = m.high;
     since = m.pitch ? 0 : since + 1;
     tune[o + 1] = m.voice * Math.max(0, 1 - since / 40); tune[o + 5] = m.pitch;
-    claps[f] = m.clap;
+    claps[f] = m.clap; tones[f] = m.tones; clear[f] = m.clear;
     for (let k = 0; k < WAVE_PER_FRAME; k++) drumWave[f * WAVE_PER_FRAME + k] = Math.max(-1, Math.min(1, m.wave[k])) * 32767;
     if (f % 2500 === 0) self.postMessage(f / frames);
   }
+  let loudest = 0;
+  for (const v of tones) loudest = Math.max(loudest, v);
+  const near = highest(tones, NEARBY);
+  for (let f = 0; f < frames; f++) rest[f * STRIDE + NOTE] = Math.round(255 * noteStrength(tones[f], Math.max(near[f], FAINTEST * loudest), clear[f]));
   dropSyllables(claps, l, r);
   flattenWords(rest, STRIDE, 2, l, r);
   return { spectrum, tune, rest, claps, drumWave };
